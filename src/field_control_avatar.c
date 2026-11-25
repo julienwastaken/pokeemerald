@@ -34,6 +34,8 @@
 #include "constants/map_types.h"
 #include "constants/songs.h"
 #include "constants/trainer_hill.h"
+#include "field_effect.h"
+#include "constants/field_effects.h"
 
 static EWRAM_DATA u8 sWildEncounterImmunitySteps = 0;
 static EWRAM_DATA u16 sPrevMetatileBehavior = 0;
@@ -217,7 +219,54 @@ static void UpdateOutbox(void)
     gGhostOutbox.x = px - MAP_OFFSET;
     gGhostOutbox.y = py - MAP_OFFSET;
 }
+#define SIGHT_RANGE 4
 
+static EWRAM_DATA u8 sSightLatch = 0;
+
+static bool8 PlayerSeesOtherPlayer(void)
+{
+    struct ObjectEvent *player;
+    s16 x, y, targetX, targetY;
+    u8 dir, i;
+
+    if (!gGhostMailbox.active
+     || gGhostMailbox.mapGroup != gSaveBlock1Ptr->location.mapGroup
+     || gGhostMailbox.mapNum != gSaveBlock1Ptr->location.mapNum)
+        return FALSE;
+
+    player = &gObjectEvents[gPlayerAvatar.objectEventId];
+    dir = GetPlayerFacingDirection();
+    x = player->currentCoords.x;
+    y = player->currentCoords.y;
+    targetX = gGhostMailbox.x + MAP_OFFSET;
+    targetY = gGhostMailbox.y + MAP_OFFSET;
+
+    for (i = 0; i < SIGHT_RANGE; i++)
+    {
+        MoveCoords(dir, &x, &y);
+        if (x == targetX && y == targetY)
+            return TRUE;
+        if (GetCollisionFlagsAtCoords(player, x, y, dir) != 0)
+            return FALSE;
+    }
+    return FALSE;
+}
+
+static void CheckSight(void)
+{
+    if (PlayerSeesOtherPlayer())
+    {
+        if (!sSightLatch)
+        {
+            sSightLatch = TRUE;
+            ObjectEventGetLocalIdAndMap(&gObjectEvents[gPlayerAvatar.objectEventId],
+                &gFieldEffectArguments[0], &gFieldEffectArguments[1], &gFieldEffectArguments[2]);
+            FieldEffectStart(FLDEFF_EXCLAMATION_MARK_ICON);
+        }
+    }
+    else
+        sSightLatch = FALSE;
+}
 int ProcessPlayerFieldInput(struct FieldInput *input)
 {
     
@@ -233,6 +282,7 @@ int ProcessPlayerFieldInput(struct FieldInput *input)
     metatileBehavior = MapGridGetMetatileBehaviorAt(position.x, position.y);
     UpdateGhost();
     UpdateOutbox();
+    CheckSight();
     if (CheckForTrainersWantingBattle() == TRUE)
         return TRUE;
 
@@ -390,7 +440,7 @@ static const u8 *GetInteractedObjectEventScript(struct MapPosition *position, u8
     }
     if (gObjectEvents[objectEventId].localId == GHOST_LOCAL_ID)
         return NULL;
-    
+
     gSelectedObjectEvent = objectEventId;
     gSpecialVar_LastTalked = gObjectEvents[objectEventId].localId;
     gSpecialVar_Facing = direction;
