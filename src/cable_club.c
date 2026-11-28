@@ -1328,3 +1328,70 @@ void TrySetBattleTowerLinkType(void)
 }
 
 #undef tState
+static void CB2_ReturnFromVirtualLinkBattle(void);
+
+static void Task_StartVirtualLinkBattle(u8 taskId)
+{
+    struct Task *task = &gTasks[taskId];
+
+    switch (task->data[0])
+    {
+    case 0:
+        FadeScreen(FADE_TO_BLACK, 0);
+        gLinkType = LINKTYPE_BATTLE;
+        ClearLinkCallback_2();
+        task->data[0]++;
+        break;
+    case 1:
+        if (!gPaletteFade.active)
+            task->data[0]++;
+        break;
+    case 2:
+        task->data[1]++;
+        if (task->data[1] > 20)
+            task->data[0]++;
+        break;
+    case 3:
+        SetCloseLinkCallback();
+        task->data[0]++;
+        break;
+    case 4:
+        if (!gReceivedRemoteLinkPlayers)
+            task->data[0]++;
+        break;
+    case 5:
+        if (gLinkPlayers[0].trainerId & 1)
+            PlayMapChosenOrBattleBGM(MUS_VS_GYM_LEADER);
+        else
+            PlayMapChosenOrBattleBGM(MUS_VS_TRAINER);
+        SetLinkBattleTypeFlags(gSpecialVar_0x8004);
+        CleanupOverworldWindowsAndTilemaps();
+        gTrainerBattleOpponent_A = TRAINER_LINK_OPPONENT;
+        SetMainCallback2(CB2_InitBattle);
+        gMain.savedCallback = CB2_ReturnFromVirtualLinkBattle;
+        DestroyTask(taskId);
+        break;
+    }
+}
+
+void StartVirtualLinkBattle(void)
+{
+    gLocalLinkPlayerId = GetMultiplayerId();
+    SaveLinkPlayers(GetLinkPlayerCount());
+    gSpecialVar_0x8004 = USING_SINGLE_BATTLE;
+    CreateTask(Task_StartVirtualLinkBattle, 80);
+}
+
+static void CB2_ReturnFromVirtualLinkBattle(void)
+{
+    gBattleTypeFlags &= ~BATTLE_TYPE_LINK_IN_BATTLE;
+    Overworld_ResetMapMusic();
+    SavePlayerBag();
+    UpdatePlayerLinkBattleRecords(gLocalLinkPlayerId ^ 1);
+    UnlockPlayerFieldControls();
+
+    if (gBattleOutcome == B_OUTCOME_LOST || gBattleOutcome == B_OUTCOME_DREW)
+        SetMainCallback2(CB2_WhiteOut);      // loser (and both on a draw): halve money, heal, warp to Pokémon Center
+    else
+        SetMainCallback2(CB2_ReturnToField);
+}

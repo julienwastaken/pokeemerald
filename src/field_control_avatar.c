@@ -37,6 +37,7 @@
 #include "field_effect.h"
 #include "constants/field_effects.h"
 #include "main.h"
+#include "cable_club.h"
 
 static EWRAM_DATA u8 sWildEncounterImmunitySteps = 0;
 static EWRAM_DATA u16 sPrevMetatileBehavior = 0;
@@ -287,11 +288,22 @@ static void DebugVirtualLinkKeys(struct FieldInput *input)
 {
     if (!input->pressedSelectButton)
         return;
-    if (gMain.heldKeys & R_BUTTON)
+
+    if ((gMain.heldKeys & (L_BUTTON | R_BUTTON)) == (L_BUTTON | R_BUTTON))
+    {
+        // L + R + Select: start a battle (link must already be open)
+        if (gVLinkMailbox.gameOpen && gReceivedRemoteLinkPlayers)
+        {
+            LockPlayerFieldControls();
+            StartVirtualLinkBattle();
+        }
+        input->pressedSelectButton = FALSE;
+    }
+    else if (gMain.heldKeys & R_BUTTON)
     {
         if (!gVLinkMailbox.gameOpen)
         {
-            gWirelessCommType = 0;   // our virtual cable uses the wired code path
+            gWirelessCommType = 0;
             gVirtualLink = TRUE;
             OpenLink();
         }

@@ -9,16 +9,16 @@ local RECV     = 0x03003124    -- gReceivedRemoteLinkPlayers
 local LPLAYERS = 0x020229e8    -- gLinkPlayers
 
 local RING = 16
-local OFF_GAMEOPEN, OFF_PEERREADY, OFF_MYID = 0, 1, 2
+local OFF_GAMEOPEN, OFF_PEERREADY, OFF_MYID, OFF_SESSION = 0, 1, 2, 3
 local OFF_OUTHEAD, OFF_OUTTAIL, OFF_INHEAD, OFF_INTAIL = 4, 5, 6, 7
 local OUT_BASE = 8
 local IN_BASE = 8 + RING * 16
 
 local conn = nil
 local inbuf = ""
-local inQueue = {}
-local remoteOpen = false
-local lastSentOpen = nil
+local inQueue = {}          -- each entry: { s = session, w = {8 words} }
+local remoteSession = 0     -- highest link session the other game has opened
+local lastSentSession = nil
 
 local function handleLine(line)
   local g, n, x, y = line:match("^P,(%d+),(%d+),(%d+),(%d+)$")
@@ -30,14 +30,18 @@ local function handleLine(line)
     emu:write8(MAILBOX, 1)
     return
   end
-  local w = {line:match("^K,(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+)$")}
-  if #w == 8 then
-    for i = 1, 8 do w[i] = tonumber(w[i]) end
-    inQueue[#inQueue + 1] = w
+  local k = {line:match("^K,(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+)$")}
+  if #k == 9 then
+    local words = {}
+    for i = 2, 9 do words[#words + 1] = tonumber(k[i]) end
+    inQueue[#inQueue + 1] = { s = tonumber(k[1]), w = words }
     return
   end
-  local o = line:match("^O,([01])$")
-  if o then remoteOpen = (o == "1") end
+  local o = line:match("^O,(%d+)$")
+  if o then
+    o = tonumber(o)
+    if o > remoteSession then remoteSession = o end
+  end
 end
 
 local function onReceived()
@@ -78,7 +82,8 @@ else
   console:log("connected to host")
 end
 
-local function pumpOut()
+-- send everything the game queued, tagged with the session it belongs to
+local function pumpOut(session)
   local head = emu:read8(VL + OFF_OUTHEAD)
   local tail = emu:read8(VL + OFF_OUTTAIL)
   while tail ~= head do
@@ -86,23 +91,30 @@ local function pumpOut()
     for w = 0, 7 do
       words[#words + 1] = emu:read16(VL + OUT_BASE + tail * 16 + w * 2)
     end
-    conn:send("K," .. table.concat(words, ",") .. "\n")
+    conn:send("K," .. session .. "," .. table.concat(words, ",") .. "\n")
     tail = (tail + 1) % RING
   end
   emu:write8(VL + OFF_OUTTAIL, tail)
 end
 
-local function pumpIn()
+-- hand the game only packets from its current session; later sessions wait in the queue
+local function pumpIn(session)
   local head = emu:read8(VL + OFF_INHEAD)
   local tail = emu:read8(VL + OFF_INTAIL)
-  while #inQueue > 0 and ((head + 1) % RING) ~= tail do
-    local words = table.remove(inQueue, 1)
+  while #inQueue > 0 and inQueue[1].s == session and ((head + 1) % RING) ~= tail do
+    local words = table.remove(inQueue, 1).w
     for w = 0, 7 do
       emu:write16(VL + IN_BASE + head * 16 + w * 2, words[w + 1])
     end
     head = (head + 1) % RING
   end
   emu:write8(VL + OFF_INHEAD, head)
+end
+
+local function dropOld(session, open)
+  while #inQueue > 0 and (inQueue[1].s < session or (not open and inQueue[1].s == session)) do
+    table.remove(inQueue, 1)
+  end
 end
 
 local lastPos = ""
@@ -123,18 +135,25 @@ callbacks:add("frame", function()
   end
 
   local nowOpen = (emu:read8(VL + OFF_GAMEOPEN) == 1)
-  if conn and nowOpen ~= lastSentOpen then
-    conn:send(nowOpen and "O,1\n" or "O,0\n")
-    lastSentOpen = nowOpen
-  end
-  emu:write8(VL + OFF_PEERREADY, (nowOpen and remoteOpen) and 1 or 0)
+  local session = emu:read8(VL + OFF_SESSION)
 
-  if conn and nowOpen then pumpOut() end
-  if nowOpen then pumpIn() else inQueue = {} end
+  if conn and nowOpen and session ~= lastSentSession then
+    conn:send("O," .. session .. "\n")
+    lastSentSession = session
+  end
+
+  -- ready once the other game has opened this session; it stays ready if the other
+  -- game closes first, so this game can finish its own close handshake
+  emu:write8(VL + OFF_PEERREADY, (nowOpen and session > 0 and remoteSession >= session) and 1 or 0)
+
+  if conn then pumpOut(session) end
+  dropOld(session, nowOpen)
+  if nowOpen then pumpIn(session) end
 
   if frames % 30 == 0 then
-    local s = string.format("link open=%d ready=%d recv=%d  p0.tid=%08X p1.tid=%08X",
+    local s = string.format("link open=%d ready=%d recv=%d sess=%d/%d  p0.tid=%08X p1.tid=%08X",
       emu:read8(VL + OFF_GAMEOPEN), emu:read8(VL + OFF_PEERREADY), emu:read8(RECV),
+      session, remoteSession,
       emu:read32(LPLAYERS + 4), emu:read32(LPLAYERS + 28 + 4))
     if s ~= lastLog then
       console:log(s)

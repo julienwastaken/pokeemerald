@@ -420,10 +420,7 @@ void CloseLink(void)
     if (gWirelessCommType)
         LinkRfu_Shutdown();
     if (gVirtualLink == TRUE)
-    {
         VLink_Close();
-        gVirtualLink = FALSE;
-    }
     sLinkOpen = FALSE;
     DisableSerial();
 }
@@ -2430,6 +2427,9 @@ static void VLink_Open(void)
     gVLinkMailbox.peerReady = FALSE;
     gVLinkMailbox.outHead = gVLinkMailbox.outTail;   // adopt Lua's position
     gVLinkMailbox.inTail = gVLinkMailbox.inHead;     // drop stale packets
+    gVLinkMailbox.session++;
+    if (gVLinkMailbox.session == 0)
+        gVLinkMailbox.session = 1;
     gVLinkMailbox.gameOpen = TRUE;
 }
 

@@ -257,7 +257,7 @@ struct VLinkMailbox
     u8 gameOpen;    // game -> Lua: 1 while the game's link is open
     u8 peerReady;   // Lua -> game: 1 when both games have their link open
     u8 myId;        // Lua -> game: 0 = host, 1 = client
-    u8 unused;
+    u8 session;     // game -> Lua: counts each OpenLink
     u8 outHead;     // game writes
     u8 outTail;     // Lua writes
     u8 inHead;      // Lua writes
