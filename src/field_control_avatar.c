@@ -36,6 +36,7 @@
 #include "constants/trainer_hill.h"
 #include "field_effect.h"
 #include "constants/field_effects.h"
+#include "main.h"
 
 static EWRAM_DATA u8 sWildEncounterImmunitySteps = 0;
 static EWRAM_DATA u16 sPrevMetatileBehavior = 0;
@@ -142,16 +143,31 @@ struct GhostMailbox
 };
 
 EWRAM_DATA struct GhostMailbox gGhostMailbox = {0};
+static u8 FindGhostObject(void)
+{
+    u8 i;
 
+    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
+    {
+        if (gObjectEvents[i].active && IsGhostObject(&gObjectEvents[i]))
+            return i;
+    }
+    return OBJECT_EVENTS_COUNT;
+}
 static void UpdateGhost(void)
 {
     u8 id;
     struct ObjectEvent *ghost;
     s16 curX, curY, dx, dy, px, py;
 
-    id = GetObjectEventIdByLocalIdAndMap(GHOST_LOCAL_ID,
-             gSaveBlock1Ptr->location.mapNum,
-             gSaveBlock1Ptr->location.mapGroup);
+    id = FindGhostObject();
+    if (id != OBJECT_EVENTS_COUNT
+        && (gObjectEvents[id].mapNum != gSaveBlock1Ptr->location.mapNum
+        || gObjectEvents[id].mapGroup != gSaveBlock1Ptr->location.mapGroup))
+    {
+        RemoveObjectEvent(&gObjectEvents[id]);   // left over from the previous map
+        id = OBJECT_EVENTS_COUNT;
+    }
 
     if (!gGhostMailbox.active
      || gGhostMailbox.mapGroup != gSaveBlock1Ptr->location.mapGroup
@@ -267,6 +283,26 @@ static void CheckSight(void)
     else
         sSightLatch = FALSE;
 }
+static void DebugVirtualLinkKeys(struct FieldInput *input)
+{
+    if (!input->pressedSelectButton)
+        return;
+    if (gMain.heldKeys & R_BUTTON)
+    {
+        if (!gVLinkMailbox.gameOpen)
+        {
+            gWirelessCommType = 0;   // our virtual cable uses the wired code path
+            gVirtualLink = TRUE;
+            OpenLink();
+        }
+        input->pressedSelectButton = FALSE;
+    }
+    else if (gMain.heldKeys & L_BUTTON)
+    {
+        SetCloseLinkCallback();
+        input->pressedSelectButton = FALSE;
+    }
+}
 int ProcessPlayerFieldInput(struct FieldInput *input)
 {
     
@@ -283,6 +319,7 @@ int ProcessPlayerFieldInput(struct FieldInput *input)
     UpdateGhost();
     UpdateOutbox();
     CheckSight();
+    DebugVirtualLinkKeys(input);
     if (CheckForTrainersWantingBattle() == TRUE)
         return TRUE;
 

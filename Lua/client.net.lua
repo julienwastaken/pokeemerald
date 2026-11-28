@@ -1,24 +1,47 @@
-local ROLE = "client"
+local ROLE = "client"           -- "host" in window 1, "client" in window 2
 local PORT = 8888
 local HOST_IP = "127.0.0.1"
-local MAILBOX = 0x020375d8   -- update from grep
-local OUTBOX  = 0x020375e0   -- update from grep
+
+local MAILBOX  = 0x020377e4    -- gGhostMailbox
+local OUTBOX   = 0x020377ec    -- gGhostOutbox
+local VL       = 0x02022b0c    -- gVLinkMailbox
+local RECV     = 0x03003124    -- gReceivedRemoteLinkPlayers
+local LPLAYERS = 0x020229e8    -- gLinkPlayers
+
+local RING = 16
+local OFF_GAMEOPEN, OFF_PEERREADY, OFF_MYID = 0, 1, 2
+local OFF_OUTHEAD, OFF_OUTTAIL, OFF_INHEAD, OFF_INTAIL = 4, 5, 6, 7
+local OUT_BASE = 8
+local IN_BASE = 8 + RING * 16
 
 local conn = nil
 local inbuf = ""
+local inQueue = {}
+local remoteOpen = false
+local lastSentOpen = nil
 
 local function handleLine(line)
-  local g, n, x, y = line:match("^(%d+),(%d+),(%d+),(%d+)$")
+  local g, n, x, y = line:match("^P,(%d+),(%d+),(%d+),(%d+)$")
   if g then
     emu:write8(MAILBOX + 1, tonumber(g))
     emu:write8(MAILBOX + 2, tonumber(n))
     emu:write16(MAILBOX + 4, tonumber(x))
     emu:write16(MAILBOX + 6, tonumber(y))
     emu:write8(MAILBOX, 1)
+    return
   end
+  local w = {line:match("^K,(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+)$")}
+  if #w == 8 then
+    for i = 1, 8 do w[i] = tonumber(w[i]) end
+    inQueue[#inQueue + 1] = w
+    return
+  end
+  local o = line:match("^O,([01])$")
+  if o then remoteOpen = (o == "1") end
 end
 
 local function onReceived()
+  if not conn then return end
   local data, err = conn:receive(1024)
   if data then
     inbuf = inbuf .. data
@@ -30,36 +53,92 @@ local function onReceived()
 end
 
 if ROLE == "host" then
-  local server = socket.bind(nil, PORT)
+  local server, err = socket.bind(nil, PORT)
+  if not server then
+    console:error("bind failed (is another copy running? restart mGBA): " .. tostring(err))
+    return
+  end
   server:listen()
   server:add("received", function()
     conn = server:accept()
-    conn:add("received", onReceived)
-    console:log("client connected")
+    if conn then
+      conn:add("received", onReceived)
+      console:log("client connected")
+    end
   end)
   console:log("waiting for client...")
 else
   local c, err = socket.connect(HOST_IP, PORT)
-  if c then
-    conn = c
-    conn:add("received", onReceived)
-    console:log("connected to host")
-  else
-    console:error("connect failed")
+  if not c then
+    console:error("connect failed: " .. tostring(err))
+    return
   end
+  conn = c
+  conn:add("received", onReceived)
+  console:log("connected to host")
 end
 
-local last = ""
+local function pumpOut()
+  local head = emu:read8(VL + OFF_OUTHEAD)
+  local tail = emu:read8(VL + OFF_OUTTAIL)
+  while tail ~= head do
+    local words = {}
+    for w = 0, 7 do
+      words[#words + 1] = emu:read16(VL + OUT_BASE + tail * 16 + w * 2)
+    end
+    conn:send("K," .. table.concat(words, ",") .. "\n")
+    tail = (tail + 1) % RING
+  end
+  emu:write8(VL + OFF_OUTTAIL, tail)
+end
+
+local function pumpIn()
+  local head = emu:read8(VL + OFF_INHEAD)
+  local tail = emu:read8(VL + OFF_INTAIL)
+  while #inQueue > 0 and ((head + 1) % RING) ~= tail do
+    local words = table.remove(inQueue, 1)
+    for w = 0, 7 do
+      emu:write16(VL + IN_BASE + head * 16 + w * 2, words[w + 1])
+    end
+    head = (head + 1) % RING
+  end
+  emu:write8(VL + OFF_INHEAD, head)
+end
+
+local lastPos = ""
+local lastLog = ""
 local frames = 0
 callbacks:add("frame", function()
   frames = frames + 1
+  emu:write8(VL + OFF_MYID, ROLE == "host" and 0 or 1)
+
   if conn and frames % 6 == 0 then
-    local msg = string.format("%d,%d,%d,%d\n",
+    local msg = string.format("P,%d,%d,%d,%d\n",
       emu:read8(OUTBOX + 1), emu:read8(OUTBOX + 2),
       emu:read16(OUTBOX + 4), emu:read16(OUTBOX + 6))
-    if msg ~= last then
+    if msg ~= lastPos then
       conn:send(msg)
-      last = msg
+      lastPos = msg
+    end
+  end
+
+  local nowOpen = (emu:read8(VL + OFF_GAMEOPEN) == 1)
+  if conn and nowOpen ~= lastSentOpen then
+    conn:send(nowOpen and "O,1\n" or "O,0\n")
+    lastSentOpen = nowOpen
+  end
+  emu:write8(VL + OFF_PEERREADY, (nowOpen and remoteOpen) and 1 or 0)
+
+  if conn and nowOpen then pumpOut() end
+  if nowOpen then pumpIn() else inQueue = {} end
+
+  if frames % 30 == 0 then
+    local s = string.format("link open=%d ready=%d recv=%d  p0.tid=%08X p1.tid=%08X",
+      emu:read8(VL + OFF_GAMEOPEN), emu:read8(VL + OFF_PEERREADY), emu:read8(RECV),
+      emu:read32(LPLAYERS + 4), emu:read32(LPLAYERS + 28 + 4))
+    if s ~= lastLog then
+      console:log(s)
+      lastLog = s
     end
   end
 end)

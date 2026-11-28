@@ -250,6 +250,24 @@ extern u32 gBerryBlenderKeySendAttempts;
 extern bool8 gLinkVSyncDisabled;
 extern u32 gLinkStatus;
 
+#define VLINK_RING 16
+
+struct VLinkMailbox
+{
+    u8 gameOpen;    // game -> Lua: 1 while the game's link is open
+    u8 peerReady;   // Lua -> game: 1 when both games have their link open
+    u8 myId;        // Lua -> game: 0 = host, 1 = client
+    u8 unused;
+    u8 outHead;     // game writes
+    u8 outTail;     // Lua writes
+    u8 inHead;      // Lua writes
+    u8 inTail;      // game writes
+    u16 out[VLINK_RING][CMD_LENGTH];
+    u16 in[VLINK_RING][CMD_LENGTH];
+};
+
+extern struct VLinkMailbox gVLinkMailbox;
+extern bool8 gVirtualLink;
 
 bool8 IsWirelessAdapterConnected(void);
 void Task_DestroySelf(u8 taskId);

@@ -153,6 +153,7 @@ void UpdateObjectEventCurrentMovement(struct ObjectEvent *objectEvent, struct Sp
 bool8 ObjectEventFaceOppositeDirection(struct ObjectEvent *objectEvent, u8 direction);
 u8 GetOppositeDirection(u8 direction);
 u8 GetDirectionToFace(s16 x, s16 y, s16 targetX, s16 targetY);
+void RemoveObjectEvent(struct ObjectEvent *objectEvent);
 u8 GetWalkInPlaceFasterMovementAction(u8);
 u8 GetWalkInPlaceFastMovementAction(u8);
 u8 GetWalkInPlaceNormalMovementAction(u8);

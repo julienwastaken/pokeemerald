@@ -122,6 +122,10 @@ static EWRAM_DATA struct {
     bool8 disconnected;
 } sLinkErrorBuffer = {};
 static EWRAM_DATA u16 sReadyCloseLinkAttempts = 0; // never read
+
+EWRAM_DATA struct VLinkMailbox gVLinkMailbox = {0};
+EWRAM_DATA bool8 gVirtualLink = FALSE;
+
 static EWRAM_DATA void *sLinkErrorBgTilemapBuffer = NULL;
 
 static void InitLocalLinkPlayer(void);
@@ -142,6 +146,10 @@ static void Task_PrintTestData(u8);
 
 static void LinkCB_ReadyCloseLink(void);
 static void LinkCB_WaitCloseLink(void);
+
+static void VLink_Open(void);
+static void VLink_Close(void);
+static u32 VLinkMain1(void);
 static void LinkCB_ReadyCloseLinkWithJP(void);
 static void LinkCB_WaitCloseLinkWithJP(void);
 static void LinkCB_Standby(void);
@@ -236,6 +244,8 @@ static const u8 sUnusedData[] = {0x00, 0xFF, 0xFE, 0xFF, 0x00};
 
 bool8 IsWirelessAdapterConnected(void)
 {
+    if (gVirtualLink == TRUE)
+        return FALSE;
     SetWirelessCommType1();
     InitRFUAPI();
     if (rfu_LMAN_REQBN_softReset_and_checkID() == RFU_ID)
@@ -370,10 +380,17 @@ void OpenLink(void)
 
     if (!gWirelessCommType)
     {
-        ResetSerial();
-        InitLink();
+        if (gVirtualLink == TRUE)
+        {
+            VLink_Open();
+        }
+        else
+        {
+            ResetSerial();
+            InitLink();
+        }
         gLinkCallback = LinkCB_RequestPlayerDataExchange;
-        gLinkVSyncDisabled = FALSE;
+        gLinkVSyncDisabled = gVirtualLink;
         gLinkErrorOccurred = FALSE;
         gSuppressLinkErrorMessage = FALSE;
         ResetBlockReceivedFlags();
@@ -402,6 +419,11 @@ void CloseLink(void)
     gReceivedRemoteLinkPlayers = FALSE;
     if (gWirelessCommType)
         LinkRfu_Shutdown();
+    if (gVirtualLink == TRUE)
+    {
+        VLink_Close();
+        gVirtualLink = FALSE;
+    }
     sLinkOpen = FALSE;
     DisableSerial();
 }
@@ -1023,7 +1045,8 @@ u8 GetMultiplayerId(void)
 {
     if (gWirelessCommType == TRUE)
         return Rfu_GetMultiplayerId();
-
+    if (gVirtualLink == TRUE)
+        return gVLinkMailbox.myId;
     return SIO_MULTI_CNT->id;
 }
 
@@ -1788,7 +1811,10 @@ bool8 HandleLinkConnection(void)
 
     if (gWirelessCommType == 0)
     {
-        gLinkStatus = LinkMain1(&gShouldAdvanceLinkState, gSendCmd, gRecvCmds);
+        if (gVirtualLink == TRUE && sLinkOpen == TRUE)
+            gLinkStatus = VLinkMain1();
+        else
+            gLinkStatus = LinkMain1(&gShouldAdvanceLinkState, gSendCmd, gRecvCmds);
         LinkMain2(&gMain.heldKeys);
         if ((gLinkStatus & LINK_STAT_RECEIVED_NOTHING) && IsSendingKeysOverCable() == TRUE)
             return TRUE;
@@ -1810,6 +1836,8 @@ bool8 HandleLinkConnection(void)
 
 void SetWirelessCommType1(void)
 {
+    if (gVirtualLink == TRUE)
+        return;
     if (gReceivedRemoteLinkPlayers == 0)
         gWirelessCommType = 1;
 }
@@ -2379,4 +2407,120 @@ void ResetRecvBuffer(void)
                 gLink.recvQueue.data[i][j][k] = LINKCMD_NONE;
         }
     }
+}
+
+static void VLink_Open(void)
+{
+    u8 i;
+
+    for (i = 0; i < CMD_LENGTH; i++)
+        gSendCmd[i] = LINKCMD_NONE;
+    sLinkOpen = TRUE;
+    ResetSendBuffer();
+    ResetRecvBuffer();
+    gLink.state = LINK_STATE_CONN_ESTABLISHED;
+    gLink.localId = gVLinkMailbox.myId;
+    gLink.playerCount = 0;
+    gLink.isMaster = (gVLinkMailbox.myId == 0) ? LINK_MASTER : LINK_SLAVE;
+    gLink.receivedNothing = FALSE;
+    gLink.hardwareError = FALSE;
+    gLink.badChecksum = FALSE;
+    gLink.queueFull = QUEUE_FULL_NONE;
+    gLink.lag = 0;
+    gVLinkMailbox.peerReady = FALSE;
+    gVLinkMailbox.outHead = gVLinkMailbox.outTail;   // adopt Lua's position
+    gVLinkMailbox.inTail = gVLinkMailbox.inHead;     // drop stale packets
+    gVLinkMailbox.gameOpen = TRUE;
+}
+
+static void VLink_Close(void)
+{
+    gVLinkMailbox.gameOpen = FALSE;
+    gVLinkMailbox.peerReady = FALSE;
+    gLink.state = LINK_STATE_START0;
+    gLink.playerCount = 0;
+}
+
+static u32 VLinkMain1(void)
+{
+    u32 status;
+    u8 w;
+    u8 me;
+    u8 peer;
+    bool8 haveLocal;
+    bool8 haveRemote;
+    u16 localPkt[CMD_LENGTH];
+    u16 remotePkt[CMD_LENGTH];
+
+    gShouldAdvanceLinkState = 0;
+
+    me = gLink.localId;
+    peer = me ^ 1;
+
+    if (gVLinkMailbox.peerReady == FALSE)
+    {
+        // the other game isn't open yet, so report "not connected"
+        gLink.playerCount = 0;
+        return me;
+    }
+
+    gLink.playerCount = 2;
+    EnqueueSendCmd(gSendCmd);
+
+    haveLocal = FALSE;
+    haveRemote = FALSE;
+
+    if (gLink.recvQueue.count < QUEUE_CAPACITY)
+    {
+        // take this game's oldest outgoing packet and send it out
+        if (gLink.sendQueue.count > 0
+         && ((gVLinkMailbox.outHead + 1) % VLINK_RING) != gVLinkMailbox.outTail)
+        {
+            for (w = 0; w < CMD_LENGTH; w++)
+            {
+                localPkt[w] = gLink.sendQueue.data[w][gLink.sendQueue.pos];
+                gVLinkMailbox.out[gVLinkMailbox.outHead][w] = localPkt[w];
+            }
+            gVLinkMailbox.outHead = (gVLinkMailbox.outHead + 1) % VLINK_RING;
+            gLink.sendQueue.count--;
+            gLink.sendQueue.pos++;
+            if (gLink.sendQueue.pos >= QUEUE_CAPACITY)
+                gLink.sendQueue.pos = 0;
+            haveLocal = TRUE;
+        }
+
+        // take the other game's oldest incoming packet
+        if (gVLinkMailbox.inTail != gVLinkMailbox.inHead)
+        {
+            for (w = 0; w < CMD_LENGTH; w++)
+                remotePkt[w] = gVLinkMailbox.in[gVLinkMailbox.inTail][w];
+            gVLinkMailbox.inTail = (gVLinkMailbox.inTail + 1) % VLINK_RING;
+            haveRemote = TRUE;
+        }
+
+        // build one "round": row[me] = my own packet echoed back, row[peer] = theirs
+        if (haveLocal || haveRemote)
+        {
+            u8 offset;
+
+            offset = gLink.recvQueue.pos + gLink.recvQueue.count;
+            if (offset >= QUEUE_CAPACITY)
+                offset -= QUEUE_CAPACITY;
+            for (w = 0; w < CMD_LENGTH; w++)
+            {
+                gLink.recvQueue.data[me][w][offset] = haveLocal ? localPkt[w] : 0;
+                gLink.recvQueue.data[peer][w][offset] = haveRemote ? remotePkt[w] : 0;
+            }
+            gLink.recvQueue.count++;
+        }
+    }
+
+    DequeueRecvCmds(gRecvCmds);
+
+    status = me | (gLink.playerCount << LINK_STAT_PLAYER_COUNT_SHIFT) | LINK_STAT_CONN_ESTABLISHED;
+    if (gLink.isMaster == LINK_MASTER)
+        status |= LINK_STAT_MASTER;
+    if (gLink.receivedNothing)
+        status |= LINK_STAT_RECEIVED_NOTHING;
+    return status;
 }
