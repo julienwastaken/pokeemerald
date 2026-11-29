@@ -12,5 +12,7 @@ void Task_ReconnectWithLinkPlayers(u8 taskId);
 void Task_WaitForLinkPlayerConnection(u8 taskId);
 bool32 GetLinkTrainerCardColor(u8 linkPlayerIndex);
 void StartVirtualLinkBattle(void);
+extern u32 gMoneyOutbox;
+extern u32 gMoneyInbox;
 
 #endif //GUARD_CABLE_CLUB_H

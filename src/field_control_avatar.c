@@ -38,6 +38,8 @@
 #include "constants/field_effects.h"
 #include "main.h"
 #include "cable_club.h"
+#include "money.h"
+
 
 static EWRAM_DATA u8 sWildEncounterImmunitySteps = 0;
 static EWRAM_DATA u16 sPrevMetatileBehavior = 0;
@@ -72,6 +74,7 @@ static bool8 TryStartMiscWalkingScripts(u16);
 static bool8 TryStartStepCountScript(u16);
 static void UpdateFriendshipStepCounter(void);
 static bool8 UpdatePoisonStepCounter(void);
+void Pvp_OnBattleEnd(void);
 
 void FieldClearPlayerInput(struct FieldInput *input)
 {
@@ -240,6 +243,14 @@ static void UpdateOutbox(void)
 
 static EWRAM_DATA u8 sSightLatch = 0;
 
+static EWRAM_DATA u16 sPvpCooldown = 0;
+
+void Pvp_OnBattleEnd(void)
+{
+    sSightLatch = TRUE;        // must lose sight of each other before the next challenge
+    sPvpCooldown = 60 * 10;    // and 10 seconds of free movement
+}
+
 static bool8 PlayerSeesOtherPlayer(void)
 {
     struct ObjectEvent *player;
@@ -269,20 +280,126 @@ static bool8 PlayerSeesOtherPlayer(void)
     return FALSE;
 }
 
-static void CheckSight(void)
+static bool8 CheckSightRisingEdge(void)
 {
     if (PlayerSeesOtherPlayer())
     {
         if (!sSightLatch)
         {
             sSightLatch = TRUE;
-            ObjectEventGetLocalIdAndMap(&gObjectEvents[gPlayerAvatar.objectEventId],
-                &gFieldEffectArguments[0], &gFieldEffectArguments[1], &gFieldEffectArguments[2]);
-            FieldEffectStart(FLDEFF_EXCLAMATION_MARK_ICON);
+            return TRUE;
         }
     }
     else
+    {
         sSightLatch = FALSE;
+    }
+    return FALSE;
+}
+
+static void ShowExclamationOver(struct ObjectEvent *obj)
+{
+    ObjectEventGetLocalIdAndMap(obj, &gFieldEffectArguments[0], &gFieldEffectArguments[1], &gFieldEffectArguments[2]);
+    FieldEffectStart(FLDEFF_EXCLAMATION_MARK_ICON);
+}
+struct PvpMailbox
+{
+    u8 sendChallenge;   // game -> Lua
+    u8 sendAccept;      // game -> Lua
+    u8 sendDecline;     // game -> Lua
+    u8 gotChallenge;    // Lua -> game
+    u8 gotAccept;       // Lua -> game
+    u8 gotDecline;      // Lua -> game
+};
+
+EWRAM_DATA struct PvpMailbox gPvpMailbox = {0};
+
+static void Task_PvpOpenAndBattle(u8 taskId)
+{
+    switch (gTasks[taskId].data[0])
+    {
+    case 0:
+        if (!gVLinkMailbox.gameOpen)
+        {
+            gWirelessCommType = 0;
+            gVirtualLink = TRUE;
+            OpenLink();
+        }
+        gTasks[taskId].data[0]++;
+        break;
+    case 1:
+        if (gReceivedRemoteLinkPlayers)
+        {
+            StartVirtualLinkBattle();
+            DestroyTask(taskId);
+        }
+        break;
+    }
+}
+
+static void Task_PvpWaitForAnswer(u8 taskId)
+{
+    if (gPvpMailbox.gotChallenge)   // both challenged at once: treat it as accepted
+    {
+        gPvpMailbox.gotChallenge = FALSE;
+        gPvpMailbox.sendAccept = TRUE;
+        gTasks[taskId].func = Task_PvpOpenAndBattle;
+    }
+    else if (gPvpMailbox.gotAccept)
+    {
+        gPvpMailbox.gotAccept = FALSE;
+        gTasks[taskId].func = Task_PvpOpenAndBattle;
+    }
+    else if (gPvpMailbox.gotDecline)
+    {
+        gPvpMailbox.gotDecline = FALSE;
+        UnlockPlayerFieldControls();
+        DestroyTask(taskId);
+    }
+}
+
+static bool8 TryHandlePvp(void)
+{
+    bool8 sees = CheckSightRisingEdge();   // always update the latch
+    u8 ghostId;
+    if (sPvpCooldown > 0)
+    {
+        sPvpCooldown--;
+        if (gPvpMailbox.gotChallenge)
+        {
+            gPvpMailbox.gotChallenge = FALSE;
+            gPvpMailbox.sendDecline = TRUE;
+        }
+        return FALSE;
+    }
+    if (gPvpMailbox.gotChallenge)
+    {
+        gPvpMailbox.gotChallenge = FALSE;
+        if (!FlagGet(FLAG_SYS_POKEDEX_GET))
+        {
+            gPvpMailbox.sendDecline = TRUE;
+            return FALSE;
+        }
+        gPvpMailbox.sendAccept = TRUE;
+        ghostId = FindGhostObject();
+        if (ghostId != OBJECT_EVENTS_COUNT)
+            ShowExclamationOver(&gObjectEvents[ghostId]);
+        LockPlayerFieldControls();
+        CreateTask(Task_PvpOpenAndBattle, 80);
+        return TRUE;
+    }
+
+    if (sees && FlagGet(FLAG_SYS_POKEDEX_GET))
+    {
+        gPvpMailbox.gotAccept = FALSE;    // clear anything left over from last time
+        gPvpMailbox.gotDecline = FALSE;
+        gPvpMailbox.sendChallenge = TRUE;
+        ShowExclamationOver(&gObjectEvents[gPlayerAvatar.objectEventId]);
+        LockPlayerFieldControls();
+        CreateTask(Task_PvpWaitForAnswer, 80);
+        return TRUE;
+    }
+    return FALSE;
 }
 static void DebugVirtualLinkKeys(struct FieldInput *input)
 {
@@ -315,6 +432,14 @@ static void DebugVirtualLinkKeys(struct FieldInput *input)
         input->pressedSelectButton = FALSE;
     }
 }
+static void ApplyIncomingMoney(void)
+{
+    if (gMoneyInbox != 0)
+    {
+        AddMoney(&gSaveBlock1Ptr->money, gMoneyInbox);
+        gMoneyInbox = 0;
+    }
+}
 int ProcessPlayerFieldInput(struct FieldInput *input)
 {
     
@@ -329,8 +454,10 @@ int ProcessPlayerFieldInput(struct FieldInput *input)
     GetPlayerPosition(&position);
     metatileBehavior = MapGridGetMetatileBehaviorAt(position.x, position.y);
     UpdateGhost();
+    ApplyIncomingMoney();
     UpdateOutbox();
-    CheckSight();
+    if (TryHandlePvp() == TRUE)
+        return TRUE;
     DebugVirtualLinkKeys(input);
     if (CheckForTrainersWantingBattle() == TRUE)
         return TRUE;

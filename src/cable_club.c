@@ -34,6 +34,11 @@
 #include "constants/cable_club.h"
 #include "constants/songs.h"
 #include "constants/trainers.h"
+#include "money.h"
+#include "field_control_avatar.h"
+
+EWRAM_DATA u32 gMoneyOutbox = 0;   // game -> Lua: money to send to the other player
+EWRAM_DATA u32 gMoneyInbox = 0;    // Lua -> game: money received from the other player
 
 static const struct WindowTemplate sWindowTemplate_LinkPlayerCount = {
     .bg = 0,
@@ -945,6 +950,8 @@ static void Task_StartWirelessCableClubBattle(u8 taskId)
 
 static void CB2_ReturnFromUnionRoomBattle(void)
 {
+    Pvp_OnBattleEnd();
+    SetMainCallback1(NULL);   // no overworld logic until the whiteout or map reload is done
     u8 playerCount;
     int i;
     bool32 linkedWithFRLG;
@@ -1390,8 +1397,18 @@ static void CB2_ReturnFromVirtualLinkBattle(void)
     UpdatePlayerLinkBattleRecords(gLocalLinkPlayerId ^ 1);
     UnlockPlayerFieldControls();
 
-    if (gBattleOutcome == B_OUTCOME_LOST || gBattleOutcome == B_OUTCOME_DREW)
-        SetMainCallback2(CB2_WhiteOut);      // loser (and both on a draw): halve money, heal, warp to Pokémon Center
+    if (gBattleOutcome == B_OUTCOME_LOST)
+    {
+        u32 money = GetMoney(&gSaveBlock1Ptr->money);
+        gMoneyOutbox += money - money / 2;   // exactly what the whiteout takes away
+        SetMainCallback2(CB2_WhiteOut);
+    }
+    else if (gBattleOutcome == B_OUTCOME_DREW)
+    {
+        SetMainCallback2(CB2_WhiteOut);      // draw: both lose half, nobody gets it
+    }
     else
+    {
         SetMainCallback2(CB2_ReturnToField);
+    }
 }

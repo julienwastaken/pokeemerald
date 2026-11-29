@@ -7,6 +7,13 @@ local OUTBOX   = 0x020377ec    -- gGhostOutbox
 local VL       = 0x02022b0c    -- gVLinkMailbox
 local RECV     = 0x03003124    -- gReceivedRemoteLinkPlayers
 local LPLAYERS = 0x020229e8    -- gLinkPlayers
+local MONEY_OUT = 0x0203d18c   -- gMoneyOutbox
+local MONEY_IN  = 0x0203d190   -- gMoneyInbox
+local PVP       = 0x020377f8   -- gPvpMailbox
+
+-- gPvpMailbox byte offsets
+local PVP_SEND_CHALLENGE, PVP_SEND_ACCEPT, PVP_SEND_DECLINE = 0, 1, 2
+local PVP_GOT_CHALLENGE, PVP_GOT_ACCEPT, PVP_GOT_DECLINE = 3, 4, 5
 
 local RING = 16
 local OFF_GAMEOPEN, OFF_PEERREADY, OFF_MYID, OFF_SESSION = 0, 1, 2, 3
@@ -35,6 +42,25 @@ local function handleLine(line)
     local words = {}
     for i = 2, 9 do words[#words + 1] = tonumber(k[i]) end
     inQueue[#inQueue + 1] = { s = tonumber(k[1]), w = words }
+    return
+  end
+  if line == "C" then
+    emu:write8(PVP + PVP_GOT_CHALLENGE, 1)
+    console:log("challenge received")
+    return
+  elseif line == "A" then
+    emu:write8(PVP + PVP_GOT_ACCEPT, 1)
+    console:log("challenge accepted")
+    return
+  elseif line == "D" then
+    emu:write8(PVP + PVP_GOT_DECLINE, 1)
+    console:log("challenge declined")
+    return
+  end
+  local m = line:match("^M,(%d+)$")
+  if m then
+    emu:write32(MONEY_IN, emu:read32(MONEY_IN) + tonumber(m))
+    console:log("received " .. m .. " money from the other player")
     return
   end
   local o = line:match("^O,(%d+)$")
@@ -132,6 +158,25 @@ callbacks:add("frame", function()
       conn:send(msg)
       lastPos = msg
     end
+  end
+
+  if conn then
+    if emu:read8(PVP + PVP_SEND_CHALLENGE) == 1 then
+      conn:send("C\n"); emu:write8(PVP + PVP_SEND_CHALLENGE, 0); console:log("challenge sent")
+    end
+    if emu:read8(PVP + PVP_SEND_ACCEPT) == 1 then
+      conn:send("A\n"); emu:write8(PVP + PVP_SEND_ACCEPT, 0); console:log("accept sent")
+    end
+    if emu:read8(PVP + PVP_SEND_DECLINE) == 1 then
+      conn:send("D\n"); emu:write8(PVP + PVP_SEND_DECLINE, 0); console:log("decline sent")
+    end
+  end
+
+  local owed = emu:read32(MONEY_OUT)
+  if conn and owed > 0 then
+    conn:send("M," .. owed .. "\n")
+    emu:write32(MONEY_OUT, 0)
+    console:log("sent " .. owed .. " money to the other player")
   end
 
   local nowOpen = (emu:read8(VL + OFF_GAMEOPEN) == 1)
