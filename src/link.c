@@ -125,6 +125,7 @@ static EWRAM_DATA u16 sReadyCloseLinkAttempts = 0; // never read
 
 EWRAM_DATA struct VLinkMailbox gVLinkMailbox = {0};
 EWRAM_DATA bool8 gVirtualLink = FALSE;
+EWRAM_DATA u32 gVLinkOpenCaller = 0;
 
 static EWRAM_DATA void *sLinkErrorBgTilemapBuffer = NULL;
 
@@ -377,7 +378,7 @@ static void Task_TriggerHandshake(u8 taskId)
 void OpenLink(void)
 {
     int i;
-
+    gVLinkOpenCaller = (u32)gMain.callback2;
     if (!gWirelessCommType)
     {
         if (gVirtualLink == TRUE)
@@ -2427,9 +2428,8 @@ static void VLink_Open(void)
     gVLinkMailbox.peerReady = FALSE;
     gVLinkMailbox.outHead = gVLinkMailbox.outTail;   // adopt Lua's position
     gVLinkMailbox.inTail = gVLinkMailbox.inHead;     // drop stale packets
-    gVLinkMailbox.session++;
     if (gVLinkMailbox.session == 0)
-        gVLinkMailbox.session = 1;
+        gVLinkMailbox.session = 1;   // the script sets the number while the link is closed
     gVLinkMailbox.gameOpen = TRUE;
 }
 

@@ -39,6 +39,10 @@
 #include "main.h"
 #include "cable_club.h"
 #include "money.h"
+#include "region_map.h"
+#include "field_message_box.h"
+#include "constants/region_map_sections.h"
+
 
 
 static EWRAM_DATA u8 sWildEncounterImmunitySteps = 0;
@@ -142,6 +146,7 @@ struct GhostMailbox
     u8 active;
     u8 mapGroup;
     u8 mapNum;
+    u8 gender;   // MALE or FEMALE (was padding)
     s16 x;
     s16 y;
 };
@@ -192,7 +197,7 @@ static void UpdateGhost(void)
         dy = gGhostMailbox.y - py;
         if (dx > 9 || dx < -9 || dy > 7 || dy < -7)
             return;
-        id = SpawnSpecialObjectEventParameterized(OBJ_EVENT_GFX_STEVEN, MOVEMENT_TYPE_NONE,
+        id = SpawnSpecialObjectEventParameterized((gGhostMailbox.gender == MALE) ? OBJ_EVENT_GFX_LINK_BRENDAN : OBJ_EVENT_GFX_LINK_MAY, MOVEMENT_TYPE_NONE,
                  GHOST_LOCAL_ID, gGhostMailbox.x + MAP_OFFSET, gGhostMailbox.y + MAP_OFFSET,
                  PlayerGetElevation());
         if (id == OBJECT_EVENTS_COUNT)
@@ -238,6 +243,7 @@ static void UpdateOutbox(void)
     gGhostOutbox.mapNum = gSaveBlock1Ptr->location.mapNum;
     gGhostOutbox.x = px - MAP_OFFSET;
     gGhostOutbox.y = py - MAP_OFFSET;
+    gGhostOutbox.gender = gSaveBlock2Ptr->playerGender;
 }
 #define SIGHT_RANGE 4
 
@@ -401,43 +407,112 @@ static bool8 TryHandlePvp(void)
     }
     return FALSE;
 }
-static void DebugVirtualLinkKeys(struct FieldInput *input)
-{
-    if (!input->pressedSelectButton)
-        return;
 
-    if ((gMain.heldKeys & (L_BUTTON | R_BUTTON)) == (L_BUTTON | R_BUTTON))
-    {
-        // L + R + Select: start a battle (link must already be open)
-        if (gVLinkMailbox.gameOpen && gReceivedRemoteLinkPlayers)
-        {
-            LockPlayerFieldControls();
-            StartVirtualLinkBattle();
-        }
-        input->pressedSelectButton = FALSE;
-    }
-    else if (gMain.heldKeys & R_BUTTON)
-    {
-        if (!gVLinkMailbox.gameOpen)
-        {
-            gWirelessCommType = 0;
-            gVirtualLink = TRUE;
-            OpenLink();
-        }
-        input->pressedSelectButton = FALSE;
-    }
-    else if (gMain.heldKeys & L_BUTTON)
-    {
-        SetCloseLinkCallback();
-        input->pressedSelectButton = FALSE;
-    }
-}
 static void ApplyIncomingMoney(void)
 {
     if (gMoneyInbox != 0)
     {
         AddMoney(&gSaveBlock1Ptr->money, gMoneyInbox);
         gMoneyInbox = 0;
+    }
+}
+#define ROLE_RUNNER 0
+#define ROLE_HUNTER 1
+
+EWRAM_DATA u8 gPlayerRole = ROLE_RUNNER;   // Lua -> game
+
+static const u8 sText_CompassUp[]       = _("The compass points north. {UP_ARROW}");
+static const u8 sText_CompassDown[]     = _("The compass points south. {DOWN_ARROW}");
+static const u8 sText_CompassLeft[]     = _("The compass points west. {LEFT_ARROW}");
+static const u8 sText_CompassRight[]    = _("The compass points east. {RIGHT_ARROW}");
+static const u8 sText_CompassSameArea[] = _("The speedrunner is in this area!");
+static const u8 sText_CompassNoSignal[] = _("The compass isn't picking\nanything up…");
+
+static u16 GetMapSecOf(u8 mapGroup, u8 mapNum)
+{
+    return Overworld_GetMapHeaderByGroupAndId(mapGroup, mapNum)->regionMapSectionId;
+}
+
+// Position on the Hoenn region map, in 1/16ths of a map square.
+static bool8 GetRegionMapPos(u8 mapGroup, u8 mapNum, s16 x, s16 y, s32 *outX, s32 *outY)
+{
+    const struct MapHeader *header = Overworld_GetMapHeaderByGroupAndId(mapGroup, mapNum);
+    u16 mapsec = header->regionMapSectionId;
+    const struct RegionMapLocation *loc;
+    s32 w, h;
+
+    if (mapsec >= MAPSEC_NONE)
+        return FALSE;
+    loc = &gRegionMapEntries[mapsec];
+    w = header->mapLayout->width;
+    h = header->mapLayout->height;
+    if (w <= 0 || h <= 0)
+        return FALSE;
+    *outX = loc->x * 16 + (x * loc->width * 16) / w;
+    *outY = loc->y * 16 + (y * loc->height * 16) / h;
+    return TRUE;
+}
+
+static const u8 *GetCompassText(void)
+{
+    s16 px, py;
+    s32 myX, myY, theirX, theirY, dx, dy, adx, ady;
+    u8 myGroup = gSaveBlock1Ptr->location.mapGroup;
+    u8 myNum = gSaveBlock1Ptr->location.mapNum;
+
+    if (!gGhostMailbox.active)
+        return sText_CompassNoSignal;
+
+    PlayerGetDestCoords(&px, &py);
+    px -= MAP_OFFSET;
+    py -= MAP_OFFSET;
+
+    if (gGhostMailbox.mapGroup == myGroup && gGhostMailbox.mapNum == myNum)
+    {
+        dx = gGhostMailbox.x - px;
+        dy = gGhostMailbox.y - py;
+    }
+    else
+    {
+        if (GetMapSecOf(myGroup, myNum) == GetMapSecOf(gGhostMailbox.mapGroup, gGhostMailbox.mapNum))
+            return sText_CompassSameArea;
+        if (!GetRegionMapPos(myGroup, myNum, px, py, &myX, &myY)
+         || !GetRegionMapPos(gGhostMailbox.mapGroup, gGhostMailbox.mapNum,
+                             gGhostMailbox.x, gGhostMailbox.y, &theirX, &theirY))
+            return sText_CompassNoSignal;
+        dx = theirX - myX;
+        dy = theirY - myY;
+    }
+
+    adx = (dx < 0) ? -dx : dx;
+    ady = (dy < 0) ? -dy : dy;
+    if (adx == 0 && ady == 0)
+        return sText_CompassSameArea;
+    if (adx >= ady)
+        return (dx > 0) ? sText_CompassRight : sText_CompassLeft;
+    return (dy > 0) ? sText_CompassDown : sText_CompassUp;
+}
+
+static void Task_ShowCompass(u8 taskId)
+{
+    switch (gTasks[taskId].data[0])
+    {
+    case 0:
+        ShowFieldMessage(GetCompassText());
+        gTasks[taskId].data[0]++;
+        break;
+    case 1:
+        if (IsFieldMessageBoxHidden())   // finished printing
+            gTasks[taskId].data[0]++;
+        break;
+    case 2:
+        if (JOY_NEW(A_BUTTON | B_BUTTON))
+        {
+            HideFieldMessageBox();
+            UnlockPlayerFieldControls();
+            DestroyTask(taskId);
+        }
+        break;
     }
 }
 int ProcessPlayerFieldInput(struct FieldInput *input)
@@ -458,7 +533,12 @@ int ProcessPlayerFieldInput(struct FieldInput *input)
     UpdateOutbox();
     if (TryHandlePvp() == TRUE)
         return TRUE;
-    DebugVirtualLinkKeys(input);
+    if (gPlayerRole == ROLE_HUNTER && JOY_NEW(R_BUTTON))
+    {
+        LockPlayerFieldControls();
+        CreateTask(Task_ShowCompass, 80);
+        return TRUE;
+    }
     if (CheckForTrainersWantingBattle() == TRUE)
         return TRUE;
 

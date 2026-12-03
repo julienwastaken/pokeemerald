@@ -37,6 +37,7 @@
 #include "money.h"
 #include "field_control_avatar.h"
 
+
 EWRAM_DATA u32 gMoneyOutbox = 0;   // game -> Lua: money to send to the other player
 EWRAM_DATA u32 gMoneyInbox = 0;    // Lua -> game: money received from the other player
 
@@ -950,8 +951,6 @@ static void Task_StartWirelessCableClubBattle(u8 taskId)
 
 static void CB2_ReturnFromUnionRoomBattle(void)
 {
-    Pvp_OnBattleEnd();
-    SetMainCallback1(NULL);   // no overworld logic until the whiteout or map reload is done
     u8 playerCount;
     int i;
     bool32 linkedWithFRLG;
@@ -1391,6 +1390,23 @@ void StartVirtualLinkBattle(void)
 
 static void CB2_ReturnFromVirtualLinkBattle(void)
 {
+    Pvp_OnBattleEnd();
+    if (gBattleOutcome == B_OUTCOME_LOST)
+    {
+        u32 money = GetMoney(&gSaveBlock1Ptr->money);
+        gMoneyOutbox += money - money / 2;
+        SetMainCallback1(NULL);              // nothing runs until the whiteout finishes
+        SetMainCallback2(CB2_WhiteOut);
+    }
+    else if (gBattleOutcome == B_OUTCOME_DREW)
+    {
+        SetMainCallback1(NULL);
+        SetMainCallback2(CB2_WhiteOut);
+    }
+    else
+    {
+        SetMainCallback2(CB2_ReturnToField);   // winner: overworld keeps running
+    }
     gBattleTypeFlags &= ~BATTLE_TYPE_LINK_IN_BATTLE;
     Overworld_ResetMapMusic();
     SavePlayerBag();
