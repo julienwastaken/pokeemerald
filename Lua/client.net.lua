@@ -8,11 +8,17 @@ local OUTBOX   = 0x020377f0    -- gGhostOutbox
 local VL       = 0x02022b0c    -- gVLinkMailbox
 local RECV     = 0x03003124    -- gReceivedRemoteLinkPlayers
 local LPLAYERS = 0x020229e8    -- gLinkPlayers
-local MONEY_OUT = 0x0203d194   -- gMoneyOutbox
-local MONEY_IN  = 0x0203d198   -- gMoneyInbox
+local MONEY_OUT = 0x0203d220   -- gMoneyOutbox
+local MONEY_IN  = 0x0203d224   -- gMoneyInbox
 local PVP       = 0x020377fc   -- gPvpMailbox
 local ROLE_ADDR = 0x02037804   -- gPlayerRole
 local CALLER    = 0x02022d18   -- gVLinkOpenCaller (debug)
+local SF        = 0x02037808   -- gSharedFlags
+local SF_RING   = 32
+local SF_SYNC = 4                -- byte offset of syncRequest
+local SF_OUT_BASE, SF_IN_BASE = 6, 6 + SF_RING * 2
+local syncRequested = false     -- has this game been asked for a full sync since it reached the map?
+local flagQueue = {}            -- flags received from the other game, waiting for room
 
 -- gPvpMailbox byte offsets
 local PVP_SEND_CHALLENGE, PVP_SEND_ACCEPT, PVP_SEND_DECLINE = 0, 1, 2
@@ -67,6 +73,11 @@ local function handleLine(line)
     console:log("challenge declined")
     return
   end
+  local f = line:match("^F,(%d+)$")
+  if f then
+    flagQueue[#flagQueue + 1] = tonumber(f)
+    return
+  end
   local m = line:match("^M,(%d+)$")
   if m then
     emu:write32(MONEY_IN, emu:read32(MONEY_IN) + tonumber(m))
@@ -111,6 +122,7 @@ if ROLE == "host" then
     if conn then
       conn:add("received", onReceived)
       console:log("client connected")
+      syncRequested = false
     end
   end)
   console:log("waiting for client...")
@@ -123,9 +135,16 @@ else
   conn = c
   conn:add("received", onReceived)
   console:log("connected to host")
+  syncRequested = false
 end
 
 -- send everything the game queued, tagged with the session it belongs to
+-- type fullSync() in the console to resend every shared flag this game has set
+function fullSync()
+  syncRequested = false
+  console:log("full sync requested")
+end
+
 local function pumpOut(session)
   local head = emu:read8(VL + OFF_OUTHEAD)
   local tail = emu:read8(VL + OFF_OUTTAIL)
@@ -187,6 +206,51 @@ callbacks:add("frame", function()
     end
     if emu:read8(PVP + PVP_SEND_DECLINE) == 1 then
       conn:send("D\n"); emu:write8(PVP + PVP_SEND_DECLINE, 0); console:log("decline sent")
+    end
+  end
+
+  -- full sync: ask the game once it is on the map (its outbox is active) and connected
+  if emu:read8(OUTBOX) == 0 then syncRequested = false end   -- title screen / reloading: sync again once back on the map
+  if conn and not syncRequested and emu:read8(OUTBOX) == 1 then
+    emu:write8(SF + SF_SYNC, 1)
+    syncRequested = true
+  end
+
+  -- shared flags: game -> other game
+  if conn then
+    local head = emu:read8(SF + 0)
+    local tail = emu:read8(SF + 1)
+    local sent = 0
+    while tail ~= head do
+      local id = emu:read16(SF + SF_OUT_BASE + tail * 2)
+      conn:send("F," .. id .. "\n")
+      sent = sent + 1
+      tail = (tail + 1) % SF_RING
+    end
+    emu:write8(SF + 1, tail)
+    if sent == 1 then
+      console:log(string.format("shared flag 0x%03X sent", emu:read16(SF + SF_OUT_BASE + ((tail + SF_RING - 1) % SF_RING) * 2)))
+    elseif sent > 1 then
+      console:log("sent " .. sent .. " shared flags")
+    end
+  end
+  -- shared flags: other game -> this game
+  do
+    local head = emu:read8(SF + 2)
+    local tail = emu:read8(SF + 3)
+    local got = 0
+    local lastId = 0
+    while #flagQueue > 0 and ((head + 1) % SF_RING) ~= tail do
+      lastId = table.remove(flagQueue, 1)
+      emu:write16(SF + SF_IN_BASE + head * 2, lastId)
+      head = (head + 1) % SF_RING
+      got = got + 1
+    end
+    emu:write8(SF + 2, head)
+    if got == 1 then
+      console:log(string.format("shared flag 0x%03X received", lastId))
+    elseif got > 1 then
+      console:log("received " .. got .. " shared flags")
     end
   end
 

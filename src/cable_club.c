@@ -1383,6 +1383,9 @@ static void Task_StartVirtualLinkBattle(u8 taskId)
 void StartVirtualLinkBattle(void)
 {
     gLocalLinkPlayerId = GetMultiplayerId();
+    gLocalLinkPlayer.id = GetMultiplayerId();                   // my battle position (host 0, client 1)
+    gLinkPlayers[GetMultiplayerId()].id = GetMultiplayerId();
+    gLinkPlayers[GetMultiplayerId() ^ 1].id = GetMultiplayerId() ^ 1;
     SaveLinkPlayers(GetLinkPlayerCount());
     gSpecialVar_0x8004 = USING_SINGLE_BATTLE;
     CreateTask(Task_StartVirtualLinkBattle, 80);
@@ -1409,7 +1412,6 @@ static void CB2_ReturnFromVirtualLinkBattle(void)
     }
     gBattleTypeFlags &= ~BATTLE_TYPE_LINK_IN_BATTLE;
     Overworld_ResetMapMusic();
-    SavePlayerBag();
     UpdatePlayerLinkBattleRecords(gLocalLinkPlayerId ^ 1);
     UnlockPlayerFieldControls();
 

@@ -2391,7 +2391,10 @@ static u16 GetObjectEventFlagIdByObjectEventId(u8 objectEventId)
 {
     return GetObjectEventFlagIdByLocalIdAndMap(gObjectEvents[objectEventId].localId, gObjectEvents[objectEventId].mapNum, gObjectEvents[objectEventId].mapGroup);
 }
-
+u16 GetObjectEventFlagIdForSharing(u8 objectEventId)
+{
+    return GetObjectEventFlagIdByObjectEventId(objectEventId);
+}
 static u8 UNUSED GetObjectTrainerTypeByLocalIdAndMap(u8 localId, u8 mapNum, u8 mapGroup)
 {
     u8 objectEventId;

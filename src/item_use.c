@@ -70,6 +70,7 @@ static void Task_UseRepel(u8);
 static void Task_CloseCantUseKeyItemMessage(u8);
 static void SetDistanceOfClosestHiddenItem(u8, s16, s16);
 static void CB2_OpenPokeblockFromBag(void);
+static const u8 sText_CantUseInPvp[] = _("This item can't be used\nin a PvP battle.");
 
 // EWRAM variables
 EWRAM_DATA static TaskFunc sItemUseOnFieldCB = NULL;
@@ -937,6 +938,11 @@ void ItemUseOutOfBattle_EvolutionStone(u8 taskId)
 
 void ItemUseInBattle_PokeBall(u8 taskId)
 {
+    if (gBattleTypeFlags & BATTLE_TYPE_LINK)
+    {
+        DisplayItemMessage(taskId, FONT_NORMAL, sText_CantUseInPvp, CloseItemMessage);
+        return;
+    }
     if (IsPlayerPartyAndPokemonStorageFull() == FALSE) // have room for mon?
     {
         RemoveBagItem(gSpecialVar_ItemId, 1);
@@ -1014,6 +1020,13 @@ static void ItemUseInBattle_ShowPartyMenu(u8 taskId)
 
 void ItemUseInBattle_Medicine(u8 taskId)
 {
+    if (gBattleTypeFlags & BATTLE_TYPE_LINK
+     && gItemEffectTable[gSpecialVar_ItemId - ITEM_POTION] != NULL
+     && (gItemEffectTable[gSpecialVar_ItemId - ITEM_POTION][4] & ITEM4_REVIVE))
+    {
+        DisplayItemMessage(taskId, FONT_NORMAL, sText_CantUseInPvp, CloseItemMessage);
+        return;
+    }
     gItemUseCB = ItemUseCB_Medicine;
     ItemUseInBattle_ShowPartyMenu(taskId);
 }
@@ -1021,12 +1034,22 @@ void ItemUseInBattle_Medicine(u8 taskId)
 // Unused. Sacred Ash cannot be used in battle
 void ItemUseInBattle_SacredAsh(u8 taskId)
 {
+    if (gBattleTypeFlags & BATTLE_TYPE_LINK)
+    {
+        DisplayItemMessage(taskId, FONT_NORMAL, sText_CantUseInPvp, CloseItemMessage);
+        return;
+    }
     gItemUseCB = ItemUseCB_SacredAsh;
     ItemUseInBattle_ShowPartyMenu(taskId);
 }
 
 void ItemUseInBattle_PPRecovery(u8 taskId)
 {
+    if (gBattleTypeFlags & BATTLE_TYPE_LINK)
+    {
+        DisplayItemMessage(taskId, FONT_NORMAL, sText_CantUseInPvp, CloseItemMessage);
+        return;
+    }
     gItemUseCB = ItemUseCB_PPRecovery;
     ItemUseInBattle_ShowPartyMenu(taskId);
 }

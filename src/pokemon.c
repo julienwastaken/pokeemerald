@@ -4790,15 +4790,13 @@ bool8 PokemonUseItemEffects(struct Pokemon *mon, u16 item, u8 partyIndex, u8 mov
     if (gMain.inBattle)
     {
         gActiveBattler = gBattlerInMenuId;
-        i = (GetBattlerSide(gActiveBattler) != B_SIDE_PLAYER);
-        while (i < gBattlersCount)
+        for (i = 0; i < gBattlersCount; i++)
         {
-            if (gBattlerPartyIndexes[i] == partyIndex)
+            if (GetBattlerSide(i) == GetBattlerSide(gActiveBattler) && gBattlerPartyIndexes[i] == partyIndex)
             {
                 battler = i;
                 break;
             }
-            i += 2;
         }
     }
     else
@@ -5101,8 +5099,11 @@ bool8 PokemonUseItemEffects(struct Pokemon *mon, u16 item, u8 partyIndex, u8 mov
 
                                         temp2 = gActiveBattler;
                                         gActiveBattler = battler;
-                                        BtlController_EmitGetMonData(B_COMM_TO_CONTROLLER, REQUEST_ALL_BATTLE, 0);
-                                        MarkBattlerForControllerExec(gActiveBattler);
+                                        if (!(gBattleTypeFlags & BATTLE_TYPE_LINK))
+                                        {
+                                            BtlController_EmitGetMonData(B_COMM_TO_CONTROLLER, REQUEST_ALL_BATTLE, 0);
+                                            MarkBattlerForControllerExec(gActiveBattler);
+                                        }
                                         gActiveBattler = temp2;
                                     }
                                 }

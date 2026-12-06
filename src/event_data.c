@@ -1,6 +1,7 @@
 #include "global.h"
 #include "event_data.h"
 #include "pokedex.h"
+#include "field_control_avatar.h"
 
 #define SPECIAL_FLAGS_SIZE  (NUM_SPECIAL_FLAGS / 8)  // 8 flags per byte
 #define TEMP_FLAGS_SIZE     (NUM_TEMP_FLAGS / 8)
@@ -207,7 +208,11 @@ u8 FlagSet(u16 id)
 {
     u8 *ptr = GetFlagPointer(id);
     if (ptr)
+    {
+        if (!(*ptr & (1 << (id & 7))))   // only when the flag is newly set
+            SharedFlags_OnFlagSet(id);
         *ptr |= 1 << (id & 7);
+    }
     return 0;
 }
 

@@ -33,5 +33,6 @@ enum {
 
 void AI_TrySwitchOrUseItem(void);
 u8 GetMostSuitableMonToSwitchInto(void);
+void SetLinkOpponentItemData(u8 battler, u16 item);
 
 #endif // GUARD_BATTLE_AI_SWITCH_ITEMS_H

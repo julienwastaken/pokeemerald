@@ -805,6 +805,63 @@ static u8 GetAI_ItemType(u8 itemId, const u8 *itemEffect) // NOTE: should take u
         return AI_ITEM_NOT_RECOGNIZABLE;
 }
 
+// PvP: the opponent used this item from their bag. Fill in the same AI item data the
+// trainer AI would, so the normal "Trainer used X!" path applies it on this game too.
+void SetLinkOpponentItemData(u8 battler, u16 item)
+{
+    const u8 *itemEffects;
+    u8 type;
+    u8 flags = 0;
+
+    if (item < ITEM_POTION || gItemEffectTable[item - ITEM_POTION] == NULL)
+    {
+        *(gBattleStruct->AI_itemType + battler / 2) = AI_ITEM_NOT_RECOGNIZABLE;
+        return;
+    }
+    itemEffects = gItemEffectTable[item - ITEM_POTION];
+    type = GetAI_ItemType(item, itemEffects);
+    if (type == AI_ITEM_NOT_RECOGNIZABLE)
+        type = AI_ITEM_HEAL_HP;   // never index past the item script table (that's the "ran away" bug)
+
+    if (type == AI_ITEM_CURE_CONDITION)
+    {
+        if (itemEffects[3] & ITEM3_SLEEP && gBattleMons[battler].status1 & STATUS1_SLEEP)
+            flags |= (1 << AI_HEAL_SLEEP);
+        if (itemEffects[3] & ITEM3_POISON && gBattleMons[battler].status1 & (STATUS1_POISON | STATUS1_TOXIC_POISON))
+            flags |= (1 << AI_HEAL_POISON);
+        if (itemEffects[3] & ITEM3_BURN && gBattleMons[battler].status1 & STATUS1_BURN)
+            flags |= (1 << AI_HEAL_BURN);
+        if (itemEffects[3] & ITEM3_FREEZE && gBattleMons[battler].status1 & STATUS1_FREEZE)
+            flags |= (1 << AI_HEAL_FREEZE);
+        if (itemEffects[3] & ITEM3_PARALYSIS && gBattleMons[battler].status1 & STATUS1_PARALYSIS)
+            flags |= (1 << AI_HEAL_PARALYSIS);
+        if (itemEffects[3] & ITEM3_CONFUSION && gBattleMons[battler].status2 & STATUS2_CONFUSION)
+            flags |= (1 << AI_HEAL_CONFUSION);
+        if (flags == 0)
+            flags = (1 << AI_HEAL_PARALYSIS);   // never leave it empty: the message code loops until it finds a bit
+    }
+    else if (type == AI_ITEM_X_STAT)
+    {
+        if (itemEffects[0] & ITEM0_X_ATTACK)
+            flags |= (1 << AI_X_ATTACK);
+        if (itemEffects[1] & ITEM1_X_DEFEND)
+            flags |= (1 << AI_X_DEFEND);
+        if (itemEffects[1] & ITEM1_X_SPEED)
+            flags |= (1 << AI_X_SPEED);
+        if (itemEffects[2] & ITEM2_X_SPATK)
+            flags |= (1 << AI_X_SPATK);
+        if (itemEffects[2] & ITEM2_X_ACCURACY)
+            flags |= (1 << AI_X_ACCURACY);
+        if (itemEffects[0] & ITEM0_DIRE_HIT)
+            flags |= (1 << AI_DIRE_HIT);
+        if (flags == 0)
+            flags = (1 << AI_X_ATTACK);
+    }
+
+    *(gBattleStruct->AI_itemType + battler / 2) = type;
+    *(gBattleStruct->AI_itemFlags + battler / 2) = flags;
+}
+
 static bool8 ShouldUseItem(void)
 {
     struct Pokemon *party;

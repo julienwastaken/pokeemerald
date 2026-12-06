@@ -34,6 +34,6 @@ const u8 *GetInteractedLinkPlayerScript(struct MapPosition *position, u8 metatil
 const u8 *GetCoordEventScriptAtMapPosition(struct MapPosition *position);
 void ClearPoisonStepCounter(void);
 void Pvp_OnBattleEnd(void);
-
+void SharedFlags_OnFlagSet(u16 id);
 
 #endif // GUARD_FIELDCONTROLAVATAR_H

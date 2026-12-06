@@ -327,12 +327,31 @@ void HandleAction_UseItem(void)
     }
     else if (GetBattlerSide(gBattlerAttacker) == B_SIDE_PLAYER)
     {
-        gBattlescriptCurrInstr = gBattlescriptsForUsingItem[0]; // BattleScript_PlayerUsesItem
+        if (gBattleTypeFlags & BATTLE_TYPE_LINK)
+        {
+            // PvP: send the healed data to both games, then show it
+            gBattleScripting.battler = gBattlerAttacker;
+            gActiveBattler = gBattlerAttacker;
+            if (gBattleMons[gActiveBattler].status2 & STATUS2_TRANSFORMED)
+                BtlController_EmitSetMonData(B_COMM_TO_CONTROLLER, REQUEST_HP_BATTLE, 0, sizeof(gBattleMons[gActiveBattler].hp), &gBattleMons[gActiveBattler].hp);
+            else
+                BtlController_EmitSetMonData(B_COMM_TO_CONTROLLER, REQUEST_ALL_BATTLE, 0, sizeof(struct BattlePokemon), &gBattleMons[gActiveBattler]);
+            MarkBattlerForControllerExec(gActiveBattler);
+            gBattleMoveDamage = 0;
+            gMoveResultFlags = 0;
+            gHitMarker |= HITMARKER_IGNORE_SUBSTITUTE;
+            gBattlescriptCurrInstr = BattleScript_LinkPlayerUsesItem;
+        }
+        else
+        {
+            gBattlescriptCurrInstr = gBattlescriptsForUsingItem[0]; // BattleScript_PlayerUsesItem
+        }
     }
     else
     {
         gBattleScripting.battler = gBattlerAttacker;
-
+        if (gBattleTypeFlags & BATTLE_TYPE_LINK)
+            SetLinkOpponentItemData(gBattlerAttacker, gLastUsedItem);
         switch (*(gBattleStruct->AI_itemType + (gBattlerAttacker >> 1)))
         {
         case AI_ITEM_FULL_RESTORE:

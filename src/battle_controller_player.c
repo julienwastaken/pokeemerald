@@ -119,6 +119,8 @@ static void DoSwitchOutAnimation(void);
 static void PlayerDoMoveAnimation(void);
 static void Task_StartSendOutAnim(u8);
 static void EndDrawPartyStatusSummary(void);
+static void HandleInputCantRunPvp(void);
+static const u8 sText_CantRunFromPvp[] = _("No! There's no running\nfrom a Trainer battle!");
 
 static void (*const sPlayerBufferCommands[CONTROLLER_CMDS_COUNT])(void) =
 {
@@ -258,6 +260,15 @@ static void HandleInputChooseAction(void)
             BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_SWITCH, 0);
             break;
         case 3: // Bottom right
+            if (gBattleTypeFlags & BATTLE_TYPE_LINK)
+            {
+                PlaySE(SE_FAILURE);
+                gBattle_BG0_X = 0;
+                gBattle_BG0_Y = 0;   // switch the bottom box from the menu to the message box
+                BattlePutTextOnWindow(sText_CantRunFromPvp, B_WIN_MSG);
+                gBattlerControllerFuncs[gActiveBattler] = HandleInputCantRunPvp;
+                return;
+            }
             BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_RUN, 0);
             break;
         }
@@ -326,6 +337,15 @@ static void HandleInputChooseAction(void)
     else if (JOY_NEW(START_BUTTON))
     {
         SwapHpBarsWithHpText();
+    }
+}
+
+static void HandleInputCantRunPvp(void)
+{
+    if (!IsTextPrinterActive(B_WIN_MSG) && JOY_NEW(A_BUTTON | B_BUTTON))
+    {
+        PlaySE(SE_SELECT);
+        PlayerHandleChooseAction();   // redraws "What will ... do?" and the menu
     }
 }
 

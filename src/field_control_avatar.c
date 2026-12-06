@@ -42,7 +42,8 @@
 #include "region_map.h"
 #include "field_message_box.h"
 #include "constants/region_map_sections.h"
-
+#include "constants/opponents.h"
+#include "data/unshared_trainers.h"
 
 
 static EWRAM_DATA u8 sWildEncounterImmunitySteps = 0;
@@ -515,6 +516,187 @@ static void Task_ShowCompass(u8 taskId)
         break;
     }
 }
+#define SHARED_RING 32
+
+struct SharedFlagMailbox
+{
+    u8 outHead;      // game writes
+    u8 outTail;      // Lua writes
+    u8 inHead;       // Lua writes
+    u8 inTail;       // game writes
+    u8 syncRequest;  // Lua -> game: 1 = send every shared flag that is set
+    u8 padding;
+    u16 out[SHARED_RING];
+    u16 in[SHARED_RING];
+};
+
+EWRAM_DATA struct SharedFlagMailbox gSharedFlags = {0};
+static EWRAM_DATA bool8 sApplyingRemoteFlag = FALSE;
+static const u16 sSharedGiftFlags[] =
+{
+    // held items
+    FLAG_RECEIVED_AMULET_COIN,
+    FLAG_RECEIVED_CHARCOAL,
+    FLAG_RECEIVED_CLEANSE_TAG,
+    FLAG_RECEIVED_EXP_SHARE,
+    FLAG_RECEIVED_FOCUS_BAND,
+    FLAG_RECEIVED_KINGS_ROCK,
+    FLAG_RECEIVED_MACHO_BRACE,
+    FLAG_RECEIVED_MENTAL_HERB,
+    FLAG_RECEIVED_MIRACLE_SEED,
+    FLAG_RECEIVED_QUICK_CLAW,
+    FLAG_RECEIVED_SILK_SCARF,
+    FLAG_RECEIVED_SOFT_SAND,
+    FLAG_RECEIVED_SOOTHE_BELL,
+    FLAG_RECEIVED_WHITE_HERB,
+    FLAG_RECEIVED_RED_SCARF,
+    FLAG_RECEIVED_BLUE_SCARF,
+    FLAG_RECEIVED_PINK_SCARF,
+    FLAG_RECEIVED_GREEN_SCARF,
+    FLAG_RECEIVED_YELLOW_SCARF,
+    // consumables
+    FLAG_RECEIVED_POTION_OLDALE,
+    FLAG_RECEIVED_PREMIER_BALL_RUSTBORO,
+    FLAG_RECEIVED_REPEAT_BALL,
+    FLAG_RECEIVED_6_SODA_POP,
+    FLAG_RECEIVED_20_COINS,
+    // berries
+    FLAG_RECEIVED_CHESTO_BERRY_ROUTE_104,
+    FLAG_RECEIVED_SPELON_BERRY,
+    FLAG_RECEIVED_PAMTRE_BERRY,
+    FLAG_RECEIVED_WATMEL_BERRY,
+    FLAG_RECEIVED_DURIN_BERRY,
+    FLAG_RECEIVED_BELUE_BERRY,
+    // evolution stone
+    FLAG_RECEIVED_SUN_STONE_MOSSDEEP,
+    // Shoal Cave
+    FLAG_RECEIVED_SHOAL_SALT_1,
+    FLAG_RECEIVED_SHOAL_SALT_2,
+    FLAG_RECEIVED_SHOAL_SALT_3,
+    FLAG_RECEIVED_SHOAL_SALT_4,
+    FLAG_RECEIVED_SHOAL_SHELL_1,
+    FLAG_RECEIVED_SHOAL_SHELL_2,
+    FLAG_RECEIVED_SHOAL_SHELL_3,
+    FLAG_RECEIVED_SHOAL_SHELL_4,
+    // TMs from NPCs (not gym rewards)
+    FLAG_RECEIVED_TM_BRICK_BREAK,
+    FLAG_RECEIVED_TM_RETURN,
+    FLAG_RECEIVED_TM_SLUDGE_BOMB,
+    FLAG_RECEIVED_TM_ROAR,
+    FLAG_RECEIVED_TM_GIGA_DRAIN,
+    FLAG_RECEIVED_TM_REST,
+    FLAG_RECEIVED_TM_ATTRACT,
+    FLAG_RECEIVED_TM_SNATCH,
+    FLAG_RECEIVED_TM_DIG,
+    FLAG_RECEIVED_TM_BULLET_SEED,
+    FLAG_RECEIVED_TM_HIDDEN_POWER,
+    FLAG_RECEIVED_TM_TORMENT,
+    FLAG_RECEIVED_TM_THIEF,
+    FLAG_RECEIVED_SECRET_POWER,
+};
+static bool8 IsSharedFlag(u16 id)
+{
+    u16 i;
+    for (i = 0; i < ARRAY_COUNT(sSharedGiftFlags); i++)
+    {
+        if (id == sSharedGiftFlags[i])
+            return TRUE;
+    }
+    if (id >= FLAG_HIDDEN_ITEMS_START && id <= FLAG_HIDDEN_ITEM_ROUTE_105_BIG_PEARL)
+        return TRUE;
+    if (id >= FLAG_ITEM_ROUTE_102_POTION && id <= FLAG_ITEM_SAFARI_ZONE_SOUTH_EAST_BIG_PEARL)
+        return TRUE;
+    if (id >= TRAINER_FLAGS_START && id <= TRAINER_FLAGS_END)
+    {
+        for (i = 0; i < ARRAY_COUNT(sUnsharedTrainers); i++)
+        {
+            if (id == TRAINER_FLAGS_START + sUnsharedTrainers[i])
+                return FALSE;
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+void SharedFlags_OnFlagSet(u16 id)
+{
+    u8 next;
+
+    if (sApplyingRemoteFlag || !IsSharedFlag(id))
+        return;
+    next = (gSharedFlags.outHead + 1) % SHARED_RING;
+    if (next == gSharedFlags.outTail)
+        return;   // queue full (only if the connection is down for a long time)
+    gSharedFlags.out[gSharedFlags.outHead] = id;
+    gSharedFlags.outHead = next;
+}
+
+// Remove any on-screen object (item ball) that this flag hides.
+static void RemoveObjectsHiddenByFlag(u16 flag)
+{
+    u8 i;
+
+    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
+    {
+        struct ObjectEvent *obj = &gObjectEvents[i];
+
+        if (!obj->active || obj->isPlayer || obj->localId >= GHOST_LOCAL_ID)
+            continue;   // skip the player, the ghost and special objects (no map.json entry)
+        if (GetObjectEventFlagIdForSharing(i) == flag)
+            RemoveObjectEvent(obj);
+    }
+}
+
+static void ApplyIncomingFlags(void)
+{
+    while (gSharedFlags.inTail != gSharedFlags.inHead)
+    {
+        u16 flag = gSharedFlags.in[gSharedFlags.inTail];
+
+        gSharedFlags.inTail = (gSharedFlags.inTail + 1) % SHARED_RING;
+        if (!FlagGet(flag))
+        {
+            sApplyingRemoteFlag = TRUE;   // don't send it back
+            FlagSet(flag);
+            sApplyingRemoteFlag = FALSE;
+            RemoveObjectsHiddenByFlag(flag);
+        }
+    }
+}
+#define SYNC_IDLE 0xFFFF
+#define SYNC_FLAGS_PER_FRAME 64
+
+static EWRAM_DATA u16 sSyncCursor = SYNC_IDLE;
+
+static void PumpFullSync(void)
+{
+    u16 budget = SYNC_FLAGS_PER_FRAME;
+
+    if (gSharedFlags.syncRequest)
+    {
+        gSharedFlags.syncRequest = FALSE;
+        sSyncCursor = 0;
+    }
+    if (sSyncCursor == SYNC_IDLE)
+        return;
+
+    while (sSyncCursor <= TRAINER_FLAGS_END && budget != 0)
+    {
+        u8 next = (gSharedFlags.outHead + 1) % SHARED_RING;
+
+        if (next == gSharedFlags.outTail)
+            return;   // queue full: continue next frame
+        if (IsSharedFlag(sSyncCursor) && FlagGet(sSyncCursor))
+        {
+            gSharedFlags.out[gSharedFlags.outHead] = sSyncCursor;
+            gSharedFlags.outHead = next;
+        }
+        sSyncCursor++;
+        budget--;
+    }
+    if (sSyncCursor > TRAINER_FLAGS_END)
+        sSyncCursor = SYNC_IDLE;   // done
+}
 int ProcessPlayerFieldInput(struct FieldInput *input)
 {
     
@@ -531,6 +713,8 @@ int ProcessPlayerFieldInput(struct FieldInput *input)
     UpdateGhost();
     ApplyIncomingMoney();
     UpdateOutbox();
+    ApplyIncomingFlags();
+    PumpFullSync();
     if (TryHandlePvp() == TRUE)
         return TRUE;
     if (gPlayerRole == ROLE_HUNTER && JOY_NEW(R_BUTTON))
