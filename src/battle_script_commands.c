@@ -3308,6 +3308,7 @@ static void Cmd_getexp(void)
             }
 
             calculatedExp = gSpeciesInfo[gBattleMons[gBattlerFainted].species].expYield * gBattleMons[gBattlerFainted].level / 7;
+            calculatedExp = calculatedExp * 3 / 2;   // 1.5x EXP for the two-player mod
 
             if (viaExpShare) // at least one mon is getting exp via exp share
             {
