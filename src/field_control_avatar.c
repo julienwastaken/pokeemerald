@@ -164,24 +164,79 @@ static u8 FindGhostObject(void)
     }
     return OBJECT_EVENTS_COUNT;
 }
+
+// Where is the other player, in this map's tile coordinates?
+// TRUE if they're on this map or on a map directly connected to it.
+static bool8 GetGhostLocalPos(s16 *outX, s16 *outY)
+{
+    const struct MapConnections *conns;
+    const struct MapHeader *other;
+    s32 i;
+
+    if (!gGhostMailbox.active)
+        return FALSE;
+
+    if (gGhostMailbox.mapGroup == gSaveBlock1Ptr->location.mapGroup
+     && gGhostMailbox.mapNum == gSaveBlock1Ptr->location.mapNum)
+    {
+        *outX = gGhostMailbox.x;
+        *outY = gGhostMailbox.y;
+        return TRUE;
+    }
+
+    conns = gMapHeader.connections;
+    if (conns == NULL)
+        return FALSE;
+
+    for (i = 0; i < conns->count; i++)
+    {
+        const struct MapConnection *c = &conns->connections[i];
+
+        if (c->mapGroup != gGhostMailbox.mapGroup || c->mapNum != gGhostMailbox.mapNum)
+            continue;
+        other = Overworld_GetMapHeaderByGroupAndId(c->mapGroup, c->mapNum);
+        switch (c->direction)
+        {
+        case CONNECTION_SOUTH:
+            *outX = gGhostMailbox.x + c->offset;
+            *outY = gGhostMailbox.y + gMapHeader.mapLayout->height;
+            return TRUE;
+        case CONNECTION_NORTH:
+            *outX = gGhostMailbox.x + c->offset;
+            *outY = gGhostMailbox.y - other->mapLayout->height;
+            return TRUE;
+        case CONNECTION_WEST:
+            *outX = gGhostMailbox.x - other->mapLayout->width;
+            *outY = gGhostMailbox.y + c->offset;
+            return TRUE;
+        case CONNECTION_EAST:
+            *outX = gGhostMailbox.x + gMapHeader.mapLayout->width;
+            *outY = gGhostMailbox.y + c->offset;
+            return TRUE;
+        }
+    }
+    return FALSE;   // not here and not next door (or connected by Dive)
+}
+
 static void UpdateGhost(void)
 {
     u8 id;
     struct ObjectEvent *ghost;
-    s16 curX, curY, dx, dy, px, py;
+    s16 curX, curY, dx, dy, px, py, gx, gy;
+    u16 gfx = (gGhostMailbox.gender == MALE) ? OBJ_EVENT_GFX_LINK_BRENDAN : OBJ_EVENT_GFX_LINK_MAY;
 
+    // drop a ghost left over from the previous map, or one with the wrong sprite
     id = FindGhostObject();
     if (id != OBJECT_EVENTS_COUNT
-        && (gObjectEvents[id].mapNum != gSaveBlock1Ptr->location.mapNum
-        || gObjectEvents[id].mapGroup != gSaveBlock1Ptr->location.mapGroup))
+     && (gObjectEvents[id].mapNum != gSaveBlock1Ptr->location.mapNum
+      || gObjectEvents[id].mapGroup != gSaveBlock1Ptr->location.mapGroup
+      || gObjectEvents[id].graphicsId != gfx))
     {
-        RemoveObjectEvent(&gObjectEvents[id]);   // left over from the previous map
+        RemoveObjectEvent(&gObjectEvents[id]);
         id = OBJECT_EVENTS_COUNT;
     }
 
-    if (!gGhostMailbox.active
-     || gGhostMailbox.mapGroup != gSaveBlock1Ptr->location.mapGroup
-     || gGhostMailbox.mapNum != gSaveBlock1Ptr->location.mapNum)
+    if (!GetGhostLocalPos(&gx, &gy))
     {
         if (id != OBJECT_EVENTS_COUNT)
             gObjectEvents[id].invisible = TRUE;   // other player is elsewhere
@@ -194,13 +249,12 @@ static void UpdateGhost(void)
         PlayerGetDestCoords(&px, &py);
         px -= MAP_OFFSET;
         py -= MAP_OFFSET;
-        dx = gGhostMailbox.x - px;
-        dy = gGhostMailbox.y - py;
+        dx = gx - px;
+        dy = gy - py;
         if (dx > 9 || dx < -9 || dy > 7 || dy < -7)
             return;
-        id = SpawnSpecialObjectEventParameterized((gGhostMailbox.gender == MALE) ? OBJ_EVENT_GFX_LINK_BRENDAN : OBJ_EVENT_GFX_LINK_MAY, MOVEMENT_TYPE_NONE,
-                 GHOST_LOCAL_ID, gGhostMailbox.x + MAP_OFFSET, gGhostMailbox.y + MAP_OFFSET,
-                 PlayerGetElevation());
+        id = SpawnSpecialObjectEventParameterized(gfx, MOVEMENT_TYPE_NONE, GHOST_LOCAL_ID,
+                 gx + MAP_OFFSET, gy + MAP_OFFSET, PlayerGetElevation());
         if (id == OBJECT_EVENTS_COUNT)
             return;
     }
@@ -213,8 +267,8 @@ static void UpdateGhost(void)
 
     curX = ghost->currentCoords.x - MAP_OFFSET;
     curY = ghost->currentCoords.y - MAP_OFFSET;
-    dx = gGhostMailbox.x - curX;
-    dy = gGhostMailbox.y - curY;
+    dx = gx - curX;
+    dy = gy - curY;
 
     if (dx == 0 && dy == 0)
         return; // already there
@@ -224,12 +278,12 @@ static void UpdateGhost(void)
         TryMoveObjectEventToMapCoords(GHOST_LOCAL_ID,
             gSaveBlock1Ptr->location.mapNum,
             gSaveBlock1Ptr->location.mapGroup,
-            gGhostMailbox.x, gGhostMailbox.y);
+            gx, gy);
         return;
     }
 
     ObjectEventSetHeldMovement(ghost,
-        GetWalkNormalMovementAction(GetDirectionToFace(curX, curY, gGhostMailbox.x, gGhostMailbox.y)));
+        GetWalkNormalMovementAction(GetDirectionToFace(curX, curY, gx, gy)));
 }
 
 EWRAM_DATA struct GhostMailbox gGhostOutbox = {0};
@@ -261,20 +315,18 @@ void Pvp_OnBattleEnd(void)
 static bool8 PlayerSeesOtherPlayer(void)
 {
     struct ObjectEvent *player;
-    s16 x, y, targetX, targetY;
+    s16 x, y, targetX, targetY, gx, gy;
     u8 dir, i;
 
-    if (!gGhostMailbox.active
-     || gGhostMailbox.mapGroup != gSaveBlock1Ptr->location.mapGroup
-     || gGhostMailbox.mapNum != gSaveBlock1Ptr->location.mapNum)
+    if (!GetGhostLocalPos(&gx, &gy))
         return FALSE;
 
     player = &gObjectEvents[gPlayerAvatar.objectEventId];
     dir = GetPlayerFacingDirection();
     x = player->currentCoords.x;
     y = player->currentCoords.y;
-    targetX = gGhostMailbox.x + MAP_OFFSET;
-    targetY = gGhostMailbox.y + MAP_OFFSET;
+    targetX = gx + MAP_OFFSET;
+    targetY = gy + MAP_OFFSET;
 
     for (i = 0; i < SIGHT_RANGE; i++)
     {
@@ -456,7 +508,7 @@ static bool8 GetRegionMapPos(u8 mapGroup, u8 mapNum, s16 x, s16 y, s32 *outX, s3
 
 static const u8 *GetCompassText(void)
 {
-    s16 px, py;
+    s16 px, py, gx, gy;
     s32 myX, myY, theirX, theirY, dx, dy, adx, ady;
     u8 myGroup = gSaveBlock1Ptr->location.mapGroup;
     u8 myNum = gSaveBlock1Ptr->location.mapNum;
@@ -468,10 +520,10 @@ static const u8 *GetCompassText(void)
     px -= MAP_OFFSET;
     py -= MAP_OFFSET;
 
-    if (gGhostMailbox.mapGroup == myGroup && gGhostMailbox.mapNum == myNum)
+    if (GetGhostLocalPos(&gx, &gy))
     {
-        dx = gGhostMailbox.x - px;
-        dy = gGhostMailbox.y - py;
+        dx = gx - px;
+        dy = gy - py;
     }
     else
     {
