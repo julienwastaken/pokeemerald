@@ -72,6 +72,7 @@
 #include "constants/party_menu.h"
 #include "constants/rgb.h"
 #include "constants/songs.h"
+#include "field_control_avatar.h"
 
 enum {
     MENU_SUMMARY,
@@ -480,6 +481,7 @@ static bool8 SetUpFieldMove_Surf(void);
 static bool8 SetUpFieldMove_Fly(void);
 static bool8 SetUpFieldMove_Waterfall(void);
 static bool8 SetUpFieldMove_Dive(void);
+static const u8 sText_FlyCooldown[] = _("Fly is recharging!\n{STR_VAR_1}:{STR_VAR_2} left.");
 
 // static const data
 #include "data/pokemon/tutor_learnsets.h"
@@ -3725,6 +3727,15 @@ static void CursorCb_FieldMove(u8 taskId)
         if (fieldMove <= FIELD_MOVE_WATERFALL && FlagGet(FLAG_BADGE01_GET + fieldMove) != TRUE)
         {
             DisplayPartyMenuMessage(gText_CantUseUntilNewBadge, TRUE);
+            gTasks[taskId].func = Task_ReturnToChooseMonAfterText;
+        }        
+        else if (fieldMove == FIELD_MOVE_FLY && gFlyCooldown != 0)
+        {
+            u16 secs = (gFlyCooldown + 59) / 60;
+            ConvertIntToDecimalStringN(gStringVar1, secs / 60, STR_CONV_MODE_LEFT_ALIGN, 1);
+            ConvertIntToDecimalStringN(gStringVar2, secs % 60, STR_CONV_MODE_LEADING_ZEROS, 2);
+            StringExpandPlaceholders(gStringVar4, sText_FlyCooldown);
+            DisplayPartyMenuMessage(gStringVar4, TRUE);
             gTasks[taskId].func = Task_ReturnToChooseMonAfterText;
         }
         else if (sFieldMoveCursorCallbacks[fieldMove].fieldMoveFunc() == TRUE)

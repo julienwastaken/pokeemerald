@@ -35,5 +35,8 @@ const u8 *GetCoordEventScriptAtMapPosition(struct MapPosition *position);
 void ClearPoisonStepCounter(void);
 void Pvp_OnBattleEnd(void);
 void SharedFlags_OnFlagSet(u16 id);
+extern u16 gFlyCooldown;
+void StartFlyCooldown(void);
+void TickModTimers(void);
 
 #endif // GUARD_FIELDCONTROLAVATAR_H

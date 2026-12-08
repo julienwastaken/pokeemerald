@@ -27,6 +27,7 @@
 #include "constants/map_types.h"
 #include "constants/rgb.h"
 #include "constants/weather.h"
+#include "field_control_avatar.h"
 
 /*
  *  This file handles region maps generally, and the map used when selecting a fly destination.
@@ -2013,6 +2014,7 @@ static void CB_ExitFlyMap(void)
                         SetWarpDestinationToMapWarp(sMapHealLocations[sFlyMap->regionMap.mapSecId][0], sMapHealLocations[sFlyMap->regionMap.mapSecId][1], WARP_ID_NONE);
                     break;
                 }
+                StartFlyCooldown();
                 ReturnToFieldFromFlyMapSelect();
             }
             else

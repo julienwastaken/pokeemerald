@@ -2395,6 +2395,17 @@ u16 GetObjectEventFlagIdForSharing(u8 objectEventId)
 {
     return GetObjectEventFlagIdByObjectEventId(objectEventId);
 }
+u8 LoadObjectEventPaletteAsTag(u16 paletteTag, u16 newTag)
+{
+    struct SpritePalette pal;
+    u8 i = FindObjectEventPaletteIndexByTag(paletteTag);
+
+    if (i == 0xFF)
+        return 0xFF;
+    pal.data = sObjectEventSpritePalettes[i].data;
+    pal.tag = newTag;
+    return LoadSpritePalette(&pal);
+}
 static u8 UNUSED GetObjectTrainerTypeByLocalIdAndMap(u8 localId, u8 mapNum, u8 mapGroup)
 {
     u8 objectEventId;

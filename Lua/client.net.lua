@@ -4,16 +4,16 @@ local PORT = 8888
 local HOST_IP = "127.0.0.1"
 
 local MAILBOX  = 0x020377e8    -- gGhostMailbox
-local OUTBOX   = 0x020377f0    -- gGhostOutbox
+local OUTBOX   = 0x020377f4    -- gGhostOutbox
 local VL       = 0x02022b0c    -- gVLinkMailbox
 local RECV     = 0x03003124    -- gReceivedRemoteLinkPlayers
 local LPLAYERS = 0x020229e8    -- gLinkPlayers
-local MONEY_OUT = 0x0203d220   -- gMoneyOutbox
-local MONEY_IN  = 0x0203d224   -- gMoneyInbox
-local PVP       = 0x020377fc   -- gPvpMailbox
-local ROLE_ADDR = 0x02037804   -- gPlayerRole
+local MONEY_OUT = 0x0203d22c   -- gMoneyOutbox
+local MONEY_IN  = 0x0203d230   -- gMoneyInbox
+local PVP       = 0x02037804   -- gPvpMailbox
+local ROLE_ADDR = 0x0203780c   -- gPlayerRole
 local CALLER    = 0x02022d18   -- gVLinkOpenCaller (debug)
-local SF        = 0x02037808   -- gSharedFlags
+local SF        = 0x02037810   -- gSharedFlags
 local SF_RING   = 32
 local SF_SYNC = 4                -- byte offset of syncRequest
 local SF_OUT_BASE, SF_IN_BASE = 6, 6 + SF_RING * 2
@@ -43,9 +43,11 @@ local lastSentSession = nil
 local lastLoggedSession = nil
 
 local function handleLine(line)
-  local g, n, x, y, gen = line:match("^P,(%d+),(%d+),(%d+),(%d+),(%d+)$")
+  local g, n, x, y, gen, face, busy = line:match("^P,(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+)$")
   if g then
     emu:write8(MAILBOX + 3, tonumber(gen))
+    emu:write8(MAILBOX + 8, tonumber(face))
+    emu:write8(MAILBOX + 9, tonumber(busy))
     emu:write8(MAILBOX + 1, tonumber(g))
     emu:write8(MAILBOX + 2, tonumber(n))
     emu:write16(MAILBOX + 4, tonumber(x))
@@ -188,9 +190,9 @@ callbacks:add("frame", function()
   emu:write8(ROLE_ADDR, PLAYER_ROLE == "hunter" and 1 or 0)
 
   if conn and frames % 6 == 0 then
-    local msg = string.format("P,%d,%d,%d,%d,%d\n",
+    local msg = string.format("P,%d,%d,%d,%d,%d,%d,%d\n",
       emu:read8(OUTBOX + 1), emu:read8(OUTBOX + 2),
-      emu:read16(OUTBOX + 4), emu:read16(OUTBOX + 6), emu:read8(OUTBOX + 3))
+      emu:read16(OUTBOX + 4), emu:read16(OUTBOX + 6), emu:read8(OUTBOX + 3), emu:read8(OUTBOX + 8), emu:read8(OUTBOX + 9))
     if msg ~= lastPos then
       conn:send(msg)
       lastPos = msg

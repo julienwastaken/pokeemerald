@@ -24,6 +24,7 @@
 #include "main.h"
 #include "trainer_hill.h"
 #include "constants/rgb.h"
+#include "field_control_avatar.h"
 
 static void VBlankIntr(void);
 static void HBlankIntr(void);
@@ -163,6 +164,7 @@ void AgbMain(void)
         }
 
         PlayTimeCounter_Update();
+        TickModTimers();
         MapMusicMain();
         WaitForVBlank();
     }

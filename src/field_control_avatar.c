@@ -44,6 +44,11 @@
 #include "constants/region_map_sections.h"
 #include "constants/opponents.h"
 #include "data/unshared_trainers.h"
+#include "field_weather.h"
+#include "item.h"
+
+#include "constants/items.h"
+#include "constants/moves.h"
 
 
 static EWRAM_DATA u8 sWildEncounterImmunitySteps = 0;
@@ -142,15 +147,7 @@ void FieldGetPlayerInput(struct FieldInput *input, u16 newKeys, u16 heldKeys)
     else if (heldKeys & DPAD_RIGHT)
         input->dpadDirection = DIR_EAST;
 }
-struct GhostMailbox
-{
-    u8 active;
-    u8 mapGroup;
-    u8 mapNum;
-    u8 gender;   // MALE or FEMALE (was padding)
-    s16 x;
-    s16 y;
-};
+struct GhostMailbox { u8 active; u8 mapGroup; u8 mapNum; u8 gender; s16 x; s16 y; u8 facing; u8 busy; };
 
 EWRAM_DATA struct GhostMailbox gGhostMailbox = {0};
 static u8 FindGhostObject(void)
@@ -218,6 +215,20 @@ static bool8 GetGhostLocalPos(s16 *outX, s16 *outY)
     return FALSE;   // not here and not next door (or connected by Dive)
 }
 
+#define GHOST_PAL_TAG 0x1150
+
+static void ApplyGhostPalette(struct ObjectEvent *ghost)
+{
+    const struct ObjectEventGraphicsInfo *info = GetObjectEventGraphicsInfo(ghost->graphicsId);
+    u8 slot = LoadObjectEventPaletteAsTag(info->paletteTag, GHOST_PAL_TAG + gGhostMailbox.gender);
+
+    if (slot != 0xFF && gSprites[ghost->spriteId].oam.paletteNum != slot)
+    {
+        UpdateSpritePaletteWithWeather(slot);
+        gSprites[ghost->spriteId].oam.paletteNum = slot;
+    }
+}
+
 static void UpdateGhost(void)
 {
     u8 id;
@@ -271,7 +282,12 @@ static void UpdateGhost(void)
     dy = gy - curY;
 
     if (dx == 0 && dy == 0)
-        return; // already there
+    {
+        // standing on the right tile: turn to face the way the other player faces
+        if (gGhostMailbox.facing != DIR_NONE && ghost->facingDirection != gGhostMailbox.facing)
+            ObjectEventSetHeldMovement(ghost, GetFaceDirectionMovementAction(gGhostMailbox.facing));
+        return;
+    }
 
     if (dx > 2 || dx < -2 || dy > 2 || dy < -2)
     {
@@ -299,6 +315,7 @@ static void UpdateOutbox(void)
     gGhostOutbox.x = px - MAP_OFFSET;
     gGhostOutbox.y = py - MAP_OFFSET;
     gGhostOutbox.gender = gSaveBlock2Ptr->playerGender;
+    gGhostOutbox.facing = GetPlayerFacingDirection();
 }
 #define SIGHT_RANGE 4
 
@@ -318,6 +335,8 @@ static bool8 PlayerSeesOtherPlayer(void)
     s16 x, y, targetX, targetY, gx, gy;
     u8 dir, i;
 
+    if (gGhostMailbox.busy)
+        return FALSE;
     if (!GetGhostLocalPos(&gx, &gy))
         return FALSE;
 
@@ -373,6 +392,9 @@ struct PvpMailbox
 
 EWRAM_DATA struct PvpMailbox gPvpMailbox = {0};
 
+#define PVP_ANSWER_TIMEOUT 300   // 5 s game time
+#define PVP_LINK_TIMEOUT   600   // 10 s game time
+
 static void Task_PvpOpenAndBattle(u8 taskId)
 {
     switch (gTasks[taskId].data[0])
@@ -384,12 +406,20 @@ static void Task_PvpOpenAndBattle(u8 taskId)
             gVirtualLink = TRUE;
             OpenLink();
         }
+        gTasks[taskId].data[1] = 0;
         gTasks[taskId].data[0]++;
         break;
     case 1:
         if (gReceivedRemoteLinkPlayers)
         {
             StartVirtualLinkBattle();
+            DestroyTask(taskId);
+        }
+        else if (gPvpMailbox.gotDecline || ++gTasks[taskId].data[1] > PVP_LINK_TIMEOUT)
+        {
+            gPvpMailbox.gotDecline = FALSE;   // challenger gave up, or link never came up
+            CloseLink();
+            UnlockPlayerFieldControls();
             DestroyTask(taskId);
         }
         break;
@@ -415,6 +445,13 @@ static void Task_PvpWaitForAnswer(u8 taskId)
         UnlockPlayerFieldControls();
         DestroyTask(taskId);
     }
+    else if (++gTasks[taskId].data[1] > PVP_ANSWER_TIMEOUT)
+    {
+        gPvpMailbox.sendChallenge = FALSE;
+        gPvpMailbox.sendDecline = TRUE;     // tells the other game to drop our challenge
+        UnlockPlayerFieldControls();
+        DestroyTask(taskId);
+    }
 }
 
 static bool8 TryHandlePvp(void)
@@ -424,12 +461,19 @@ static bool8 TryHandlePvp(void)
     if (sPvpCooldown > 0)
     {
         sPvpCooldown--;
+        if (sPvpCooldown == 0)
+            sSightLatch = FALSE;   // re-arm: if still in sight, battle starts next frame
         if (gPvpMailbox.gotChallenge)
         {
             gPvpMailbox.gotChallenge = FALSE;
             gPvpMailbox.sendDecline = TRUE;
         }
         return FALSE;
+    }
+    if (gPvpMailbox.gotDecline)   // a challenge was withdrawn before we answered it
+    {
+        gPvpMailbox.gotDecline = FALSE;
+        gPvpMailbox.gotChallenge = FALSE;
     }
     if (gPvpMailbox.gotChallenge)
     {
@@ -749,6 +793,60 @@ static void PumpFullSync(void)
     if (sSyncCursor > TRAINER_FLAGS_END)
         sSyncCursor = SYNC_IDLE;   // done
 }
+
+#define FLY_COOLDOWN_FRAMES (5 * 60 * 60)
+EWRAM_DATA u16 gFlyCooldown = 0;
+
+void StartFlyCooldown(void)
+{
+    gFlyCooldown = FLY_COOLDOWN_FRAMES;
+}
+#define RIVAL_PAL_TAG 0x1160
+
+static void FixRivalPalettes(void)
+{
+    u8 i, slot;
+    struct ObjectEvent *obj;
+
+    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
+    {
+        obj = &gObjectEvents[i];
+        if (!obj->active)
+            continue;
+        if (obj->graphicsId != OBJ_EVENT_GFX_RIVAL_BRENDAN_NORMAL
+         && obj->graphicsId != OBJ_EVENT_GFX_RIVAL_MAY_NORMAL)
+            continue;
+        slot = LoadObjectEventPaletteAsTag(GetObjectEventGraphicsInfo(obj->graphicsId)->paletteTag, RIVAL_PAL_TAG);
+        if (slot != 0xFF && gSprites[obj->spriteId].oam.paletteNum != slot)
+        {
+            UpdateSpritePaletteWithWeather(slot);
+            gSprites[obj->spriteId].oam.paletteNum = slot;
+        }
+    }
+}
+
+void TickModTimers(void)
+{
+    if (gFlyCooldown != 0)
+        gFlyCooldown--;
+    gGhostOutbox.busy = (gMain.inBattle || sPvpCooldown != 0);
+    if (gMain.callback2 == CB2_Overworld)
+        FixRivalPalettes();
+}
+
+static void Cheat_BadgesAndFly(void)
+{
+    u16 i;
+
+    for (i = FLAG_BADGE01_GET; i <= FLAG_BADGE08_GET; i++)
+        FlagSet(i);
+    for (i = FLAG_VISITED_LITTLEROOT_TOWN; i <= FLAG_VISITED_EVER_GRANDE_CITY; i++)
+        FlagSet(i);
+    AddBagItem(ITEM_HM02, 1);
+    SetMonMoveSlot(&gPlayerParty[0], MOVE_FLY, 3);
+    PlaySE(SE_EXP_MAX);
+}
+
 int ProcessPlayerFieldInput(struct FieldInput *input)
 {
     
@@ -815,6 +913,12 @@ int ProcessPlayerFieldInput(struct FieldInput *input)
         PlaySE(SE_WIN_OPEN);
         ShowStartMenu();
         return TRUE;
+    }
+    //debug cheat: give all badges and HM02 Fly
+    if (input->pressedSelectButton && (gMain.heldKeys & L_BUTTON))
+    {
+        input->pressedSelectButton = FALSE;
+        Cheat_BadgesAndFly();
     }
     if (input->pressedSelectButton && UseRegisteredKeyItemOnField() == TRUE)
         return TRUE;
